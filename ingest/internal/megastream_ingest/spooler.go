@@ -473,7 +473,8 @@ func (ss *S3Spooler) processFile(ctx context.Context, key, filename string) erro
 
 	// Check if file is actually zipped or just a raw SQLite database
 	var dbPath string
-	if isZipFile(zipPath) {
+	zipped := isZipFile(zipPath)
+	if zipped {
 		ss.logger.Debug("File is zipped, extracting %s", zipPath)
 		dbPath, err = unzipFile(zipPath, tmpDir)
 		if err != nil {
@@ -485,12 +486,32 @@ func (ss *S3Spooler) processFile(ctx context.Context, key, filename string) erro
 		ss.logger.Debug("File is not zipped, using directly: %s", zipPath)
 		dbPath = zipPath
 	}
+	ss.logSpoolFileSize(filename, zipPath, dbPath, zipped)
 
 	if err := processDatabase(ctx, dbPath, filename, ss.rowChan, ss.logger); err != nil {
 		return fmt.Errorf("failed to process database: %w", err)
 	}
 
 	return nil
+}
+
+// logSpoolFileSize records how much temp-dir space a spool file takes. On
+// Cloud Run the temp dir is in memory, so this counts against the container's
+// memory limit for as long as the file is being processed.
+func (ss *S3Spooler) logSpoolFileSize(filename, downloadPath, dbPath string, zipped bool) {
+	var downloadBytes, dbBytes int64
+	if info, err := os.Stat(downloadPath); err == nil {
+		downloadBytes = info.Size()
+	}
+	if info, err := os.Stat(dbPath); err == nil {
+		dbBytes = info.Size()
+	}
+	onDisk := dbBytes
+	if zipped {
+		onDisk += downloadBytes
+	}
+	ss.logger.Info("Spool file %s: download=%dMiB db=%dMiB zipped=%t", filename, downloadBytes>>20, dbBytes>>20, zipped)
+	ss.logger.Metric("megastream.spool_file_bytes", float64(onDisk))
 }
 
 func (ss *S3Spooler) downloadFile(ctx context.Context, key, destPath string) error {

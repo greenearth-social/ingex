@@ -330,6 +330,14 @@ func runIngestion(ctx context.Context, config *common.Config, logger *common.Ing
 
 	// Process rows from spooler
 	rowChan := spooler.GetRowChannel()
+
+	// Sample memory often enough to catch the climb before an OOM kill: on
+	// Cloud Run a large spool file can take the instance from idle to its
+	// limit in about a minute.
+	common.StartMemorySampler(ctx, logger, 15*time.Second, func() string {
+		return fmt.Sprintf("row_queue=%d", len(rowChan))
+	})
+
 	var msgs []common.MegaStreamMessage
 	var inferencesBatch []common.InferenceDoc
 	var tombstoneBatch []common.PostTombstoneDoc

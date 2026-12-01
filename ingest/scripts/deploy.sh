@@ -485,9 +485,14 @@ deploy_megastream_service() {
 
     # GOMEMLIMIT makes the Go GC work harder as the heap nears the container
     # limit instead of letting it grow until Cloud Run OOM-kills the instance.
-    # ~80% of the limit leaves headroom for non-heap memory (goroutine stacks,
-    # cgo, the runtime itself).
-    local memory_mib=1024
+    # ~80% of the limit leaves headroom for memory GOMEMLIMIT can't see: the
+    # spool file being processed (Cloud Run's temp dir is in memory) and
+    # SQLite's own allocations.
+    #
+    # 2Gi since spool files grew 2-5x on 2026-11-30 (6k -> up to 32k rows,
+    # ~4 KB/row) and 1Gi OOM-looped on the largest. The "Memory:" log lines
+    # show which share is growing.
+    local memory_mib=2048
     local gomemlimit_mib=$((memory_mib * 8 / 10))
 
     # Set max-rewind based on environment
