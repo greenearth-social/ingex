@@ -54,7 +54,7 @@ func postDoc(atURI, content string) common.PostDoc {
 	return common.PostDoc{AtURI: atURI, Content: content}
 }
 
-func TestAttachPerspectiveScoresSetsAllThreeFields(t *testing.T) {
+func TestAttachPerspectiveScoresSetsScoresAndMetadata(t *testing.T) {
 	server := scoringServer(t, func(_ string, w http.ResponseWriter) {
 		_ = json.NewEncoder(w).Encode(fullScoreResponse(0.0))
 	})
@@ -76,8 +76,15 @@ func TestAttachPerspectiveScoresSetsAllThreeFields(t *testing.T) {
 	if got := *docs[0].CombinedPerspectiveScore; got != 0.5 {
 		t.Errorf("combined score = %v, want 0.5", got)
 	}
+	wantMetadata := common.CombinedPerspectiveScoreMetadata{ModelID: "perspective", DataComplete: true}
+	if got := docs[0].CombinedPerspectiveScoreMetadata; got == nil || *got != wantMetadata {
+		t.Errorf("combined score metadata = %+v, want %+v", got, wantMetadata)
+	}
 	if docs[0].PerspectiveScoredAt == "" {
 		t.Error("perspective_scored_at was not stamped")
+	}
+	if docs[0].ConstructiveScores != nil || docs[0].ConstructiveModelID != "" || docs[0].ConstructiveScoredAt != "" {
+		t.Error("Perspective scoring must leave constructive fields unpopulated")
 	}
 }
 
@@ -113,6 +120,14 @@ func TestZeroCombinedScoreSurvivesMarshalling(t *testing.T) {
 	if !strings.Contains(string(encoded), `"combined_perspective_score":0`) {
 		t.Errorf("a 0.0 score was omitted from the document: %s", encoded)
 	}
+	var stored common.PostData
+	if err := json.Unmarshal(encoded, &stored); err != nil {
+		t.Fatalf("unmarshal error: %v", err)
+	}
+	wantMetadata := common.CombinedPerspectiveScoreMetadata{ModelID: "perspective", DataComplete: true}
+	if got := stored.CombinedPerspectiveScoreMetadata; got == nil || *got != wantMetadata {
+		t.Errorf("zero score metadata = %+v, want %+v", got, wantMetadata)
+	}
 }
 
 // Text no attribute supports — both the full request and the multilingual
@@ -137,6 +152,9 @@ func TestAttachPerspectiveScoresStampsUnsupportedLanguage(t *testing.T) {
 	}
 	if docs[0].CombinedPerspectiveScore != nil {
 		t.Error("an unscorable post must have no score")
+	}
+	if docs[0].CombinedPerspectiveScoreMetadata != nil {
+		t.Error("an unscorable post must have no combined score metadata")
 	}
 	if docs[0].PerspectiveScores != nil {
 		t.Error("an unscorable post must have no attribute scores")
@@ -200,6 +218,9 @@ func TestAttachPerspectiveScoresRetriesNonEnglishWithMultilingualAttributes(t *t
 	}
 	if docs[0].CombinedPerspectiveScore != nil {
 		t.Errorf("combined score = %v, want none for a partial score", *docs[0].CombinedPerspectiveScore)
+	}
+	if docs[0].CombinedPerspectiveScoreMetadata != nil {
+		t.Error("a partial score must have no combined score metadata")
 	}
 	if len(docs[0].PerspectiveScores) != len(MultilingualAttributes) {
 		t.Errorf("got %d attribute scores, want %d", len(docs[0].PerspectiveScores), len(MultilingualAttributes))
@@ -280,7 +301,7 @@ func TestAttachPerspectiveScoresFailsOpen(t *testing.T) {
 			t.Errorf("doc %d lost its score to a sibling's failure", i)
 		}
 	}
-	if docs[1].PerspectiveScoredAt != "" || docs[1].CombinedPerspectiveScore != nil {
+	if docs[1].PerspectiveScoredAt != "" || docs[1].CombinedPerspectiveScore != nil || docs[1].CombinedPerspectiveScoreMetadata != nil {
 		t.Error("a failed post must be left entirely unmarked so a backfill finds it")
 	}
 }
@@ -358,6 +379,9 @@ func TestAttachPerspectiveScoresSkipModeLeavesPostsUnscored(t *testing.T) {
 	for _, doc := range docs {
 		if doc.PerspectiveScoredAt == "" {
 			unmarked++
+			if doc.CombinedPerspectiveScoreMetadata != nil {
+				t.Error("a skipped post must have no combined score metadata")
+			}
 		}
 	}
 	if unmarked != 4 {

@@ -90,6 +90,14 @@ data:
               "type": "float",
               "index": true
             },
+            "combined_perspective_score_metadata": {
+              "type": "object",
+              "dynamic": false,
+              "properties": {
+                "model_id": {"type": "keyword", "index": true},
+                "data_complete": {"type": "boolean", "index": true}
+              }
+            },
             "perspective_scored_at": {
               "type": "date",
               "format": "iso8601",

@@ -2,6 +2,7 @@ package common
 
 import (
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/parquet-go/parquet-go"
@@ -351,6 +352,33 @@ func TestHitToExtractPostCarriesPerspectiveScores(t *testing.T) {
 	if post.PerspectiveScoredAt != "2026-08-28T00:00:00Z" {
 		t.Errorf("scored_at = %q", post.PerspectiveScoredAt)
 	}
+	if post.CombinedPerspectiveScoreMetadata != nil {
+		t.Errorf("legacy score gained metadata: %+v", post.CombinedPerspectiveScoreMetadata)
+	}
+}
+
+func TestHitToExtractPostCarriesConstructiveScores(t *testing.T) {
+	metadata := &CombinedPerspectiveScoreMetadata{ModelID: "constructive-v1", DataComplete: false}
+	post := HitToExtractPost(Hit{
+		Source: PostData{
+			AtURI:                            "at://did:plc:a/app.bsky.feed.post/1",
+			AuthorDID:                        "did:plc:a",
+			CombinedPerspectiveScoreMetadata: metadata,
+			ConstructiveScores:               map[string]float64{"toxicity": 0.0, "reasoning_experimental": 0.75},
+			ConstructiveModelID:              "constructive-v1",
+			ConstructiveScoredAt:             "2026-12-22T00:00:00Z",
+		},
+	})
+
+	if !reflect.DeepEqual(post.CombinedPerspectiveScoreMetadata, metadata) {
+		t.Errorf("metadata = %+v, want %+v", post.CombinedPerspectiveScoreMetadata, metadata)
+	}
+	if len(post.ConstructiveScores) != 2 || post.ConstructiveScores["toxicity"] != 0.0 || post.ConstructiveScores["reasoning_experimental"] != 0.75 {
+		t.Errorf("constructive scores = %v", post.ConstructiveScores)
+	}
+	if post.ConstructiveModelID != "constructive-v1" || post.ConstructiveScoredAt != "2026-12-22T00:00:00Z" {
+		t.Errorf("constructive provenance = %q, %q", post.ConstructiveModelID, post.ConstructiveScoredAt)
+	}
 }
 
 // An unscored post exports as absent, not as zero. Training has to be able to
@@ -370,23 +398,31 @@ func TestHitToExtractPostOmitsAbsentPerspectiveScores(t *testing.T) {
 	if post.PerspectiveScoredAt != "" {
 		t.Errorf("scored_at = %q, want empty", post.PerspectiveScoredAt)
 	}
+	if post.CombinedPerspectiveScoreMetadata != nil {
+		t.Errorf("metadata = %+v, want nil", post.CombinedPerspectiveScoreMetadata)
+	}
+	if post.ConstructiveScores != nil || post.ConstructiveModelID != "" || post.ConstructiveScoredAt != "" {
+		t.Errorf("unscored post gained constructive fields: %+v", post)
+	}
 }
 
 // A round trip through an actual Parquet file, because the struct tags are the
 // part most likely to be wrong in a way unit tests on HitToExtractPost cannot
-// see: parquet-go has to be able to represent a map[string]float64 and an
-// optional float64 at all, and a schema error here would only surface when the
-// extract job next ran in production.
+// see: parquet-go has to preserve optional scores and nested metadata, including
+// the distinction between absent metadata and data_complete=false. A schema
+// error here would only surface when the extract job next ran in production.
 func TestExtractPostPerspectiveRoundTripsThroughParquet(t *testing.T) {
 	score := 0.42
+	zero := 0.0
 	original := []ExtractPost{
 		{
-			DID:                      "did:plc:a",
-			AtURI:                    "at://did:plc:a/app.bsky.feed.post/1",
-			RecordText:               "scored",
-			PerspectiveScores:        map[string]float64{"toxicity": 0.125, "insult": 0.25},
-			CombinedPerspectiveScore: &score,
-			PerspectiveScoredAt:      "2026-08-28T00:00:00Z",
+			DID:                              "did:plc:a",
+			AtURI:                            "at://did:plc:a/app.bsky.feed.post/1",
+			RecordText:                       "scored",
+			PerspectiveScores:                map[string]float64{"toxicity": 0.125, "insult": 0.25},
+			CombinedPerspectiveScore:         &score,
+			PerspectiveScoredAt:              "2026-08-28T00:00:00Z",
+			CombinedPerspectiveScoreMetadata: &CombinedPerspectiveScoreMetadata{ModelID: "perspective", DataComplete: true},
 		},
 		{
 			// Attempted but unscorable: stamped, no scores.
@@ -400,6 +436,21 @@ func TestExtractPostPerspectiveRoundTripsThroughParquet(t *testing.T) {
 			DID:        "did:plc:c",
 			AtURI:      "at://did:plc:c/app.bsky.feed.post/3",
 			RecordText: "unscored",
+		},
+		{
+			// Legacy scores retain absent metadata, not an invented model result.
+			DID:                      "did:plc:d",
+			AtURI:                    "at://did:plc:d/app.bsky.feed.post/4",
+			CombinedPerspectiveScore: &score,
+		},
+		{
+			DID:                              "did:plc:e",
+			AtURI:                            "at://did:plc:e/app.bsky.feed.post/5",
+			CombinedPerspectiveScore:         &zero,
+			CombinedPerspectiveScoreMetadata: &CombinedPerspectiveScoreMetadata{ModelID: "constructive-v1", DataComplete: false},
+			ConstructiveScores:               map[string]float64{"toxicity": 0.0, "reasoning_experimental": 0.75},
+			ConstructiveModelID:              "constructive-v1",
+			ConstructiveScoredAt:             "2026-12-22T00:00:00Z",
 		},
 	}
 
@@ -440,5 +491,24 @@ func TestExtractPostPerspectiveRoundTripsThroughParquet(t *testing.T) {
 	}
 	if readBack[2].PerspectiveScoredAt != "" {
 		t.Errorf("an unscored row gained a stamp: %q", readBack[2].PerspectiveScoredAt)
+	}
+
+	for i, want := range original {
+		got := readBack[i]
+		if !reflect.DeepEqual(got.CombinedPerspectiveScoreMetadata, want.CombinedPerspectiveScoreMetadata) {
+			t.Errorf("row %d metadata = %+v, want %+v", i, got.CombinedPerspectiveScoreMetadata, want.CombinedPerspectiveScoreMetadata)
+		}
+		if !reflect.DeepEqual(got.ConstructiveScores, want.ConstructiveScores) {
+			t.Errorf("row %d constructive scores = %v, want %v", i, got.ConstructiveScores, want.ConstructiveScores)
+		}
+		if got.ConstructiveModelID != want.ConstructiveModelID || got.ConstructiveScoredAt != want.ConstructiveScoredAt {
+			t.Errorf("row %d constructive provenance = %q, %q", i, got.ConstructiveModelID, got.ConstructiveScoredAt)
+		}
+	}
+	if readBack[3].CombinedPerspectiveScore == nil || *readBack[3].CombinedPerspectiveScore != score {
+		t.Errorf("legacy combined score = %v, want %v", readBack[3].CombinedPerspectiveScore, score)
+	}
+	if readBack[4].CombinedPerspectiveScore == nil || *readBack[4].CombinedPerspectiveScore != zero {
+		t.Errorf("zero combined score = %v, want 0.0", readBack[4].CombinedPerspectiveScore)
 	}
 }

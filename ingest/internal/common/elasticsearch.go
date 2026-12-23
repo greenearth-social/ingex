@@ -55,6 +55,14 @@ type ExternalEmbed struct {
 	Description string `json:"description,omitempty"`
 }
 
+// CombinedPerspectiveScoreMetadata identifies the model whose attributes produced
+// the selected combined score. DataComplete means all attributes required by the
+// combined-score formula were available; false must remain explicit in storage.
+type CombinedPerspectiveScoreMetadata struct {
+	ModelID      string `json:"model_id" parquet:"model_id"`
+	DataComplete bool   `json:"data_complete" parquet:"data_complete"`
+}
+
 // ESDoc is the constraint for document types that can be bulk-indexed.
 type ESDoc interface {
 	esAtURI() string
@@ -84,20 +92,30 @@ type PostDoc struct {
 	VideoTranscript         string                  `json:"video_transcript"`
 	VideoTranscriptLanguage string                  `json:"video_transcript_language"`
 
-	// Perspective API conversational-quality scores, computed at ingest so the
-	// api does not have to score candidates on the serving path (api#368).
+	// Raw Perspective attributes and the selected combined score for ranking.
+	// The combined score's attribute source is identified by its metadata;
+	// current ingestion only computes it from complete Perspective results.
 	//
-	// All three are omitempty and travel together. CombinedPerspectiveScore is
-	// a pointer because 0.0 is a meaningful score (maximally toxic) that a
-	// plain float64 would omit. PerspectiveScoredAt set with no combined score
-	// means "attempted, no PRC score" — nearly always non-English text — and
-	// is what stops the api re-querying those posts forever. Such a post may
-	// still carry PerspectiveScores: the multilingual attributes only
-	// (perspective.MultilingualAttributes), which the PRC formula cannot be
-	// computed from. All three absent means "not scored yet".
+	// CombinedPerspectiveScore is a pointer because 0.0 is a meaningful score
+	// (maximally toxic) that a plain float64 with omitempty would omit.
+	// PerspectiveScoredAt records a Perspective outcome and stops Perspective
+	// retries. It can accompany partial or absent raw scores, such as the
+	// multilingual subset from which the PRC formula cannot be computed.
+	// It says nothing about whether a backup scorer can produce a result.
+	// An absent timestamp allows another Perspective attempt.
 	PerspectiveScores        map[string]float64 `json:"perspective_scores,omitempty"`
 	CombinedPerspectiveScore *float64           `json:"combined_perspective_score,omitempty"`
 	PerspectiveScoredAt      string             `json:"perspective_scored_at,omitempty"`
+
+	// Legacy combined scores have no metadata and were produced by Perspective.
+	CombinedPerspectiveScoreMetadata *CombinedPerspectiveScoreMetadata `json:"combined_perspective_score_metadata,omitempty"`
+
+	// One alternative model's raw attributes, kept separately from Perspective's
+	// labels. Reserved for future scorers; current ingestion leaves these absent.
+	// Its model ID and timestamp track that scorer's outcome independently.
+	ConstructiveScores   map[string]float64 `json:"constructive_scores,omitempty"`
+	ConstructiveModelID  string             `json:"constructive_model_id,omitempty"`
+	ConstructiveScoredAt string             `json:"constructive_scored_at,omitempty"`
 }
 
 func (d PostDoc) esAtURI() string     { return d.AtURI }
@@ -1029,10 +1047,16 @@ type PostData struct {
 	MediaCount             int                  `json:"media_count"`
 	ExternalEmbed          *ExternalEmbed       `json:"external_embed,omitempty"`
 
-	// See the matching fields on PostDoc for what the three states mean.
+	// See PostDoc for selected-score provenance and per-scorer status semantics.
 	PerspectiveScores        map[string]float64 `json:"perspective_scores,omitempty"`
 	CombinedPerspectiveScore *float64           `json:"combined_perspective_score,omitempty"`
 	PerspectiveScoredAt      string             `json:"perspective_scored_at,omitempty"`
+
+	CombinedPerspectiveScoreMetadata *CombinedPerspectiveScoreMetadata `json:"combined_perspective_score_metadata,omitempty"`
+
+	ConstructiveScores   map[string]float64 `json:"constructive_scores,omitempty"`
+	ConstructiveModelID  string             `json:"constructive_model_id,omitempty"`
+	ConstructiveScoredAt string             `json:"constructive_scored_at,omitempty"`
 }
 
 // LikeData represents the _source field of a like search hit
