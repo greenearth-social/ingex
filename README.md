@@ -187,6 +187,10 @@ The bucket is publicly readable and uses [Requester Pays](https://docs.cloud.goo
 
 **For Perspective scores, use the posts files.** The fields are `perspective_scores` (per-attribute scores), `combined_perspective_score`, and `perspective_scored_at`. Scores are not available for every post; a missing score must not be treated as zero. The current pipeline does **not** score replies: reply files share the post schema and can contain the same columns, but those columns are unpopulated. Perspective scores are stored directly in posts files, separately from the inference exports.
 
+`combined_perspective_score` is the selected combined score for ranking; `combined_perspective_score_metadata.model_id` identifies the model that supplied its attributes. Current ingestion only uses Perspective and writes `model_id: "perspective"` and `data_complete: true` (all attributes required by the combined-score formula were available). A legacy combined score without metadata is a Perspective result. The optional `constructive_scores`, `constructive_model_id`, and `constructive_scored_at` fields reserve space for one alternative model's raw attributes; current ingestion does not populate them.
+
+The intended future behavior is to retain both models' raw results and prefer usable Perspective attributes for the combined score, falling back to the alternative model's attributes. Each scorer's timestamp describes only that scorer; a completed Perspective attempt does not determine whether the alternative can or should run. Dual scoring and fallback selection are not implemented yet.
+
 Historical files can have different schemas, and overlapping exports can repeat records. When combining posts or replies across files, deduplicate by `at_uri`. See the [Parquet field definitions](ingest/internal/common/parquet.go) for the current schema.
 
 ### Prerequisites

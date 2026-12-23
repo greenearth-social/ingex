@@ -40,13 +40,16 @@ type QualityPostDoc struct {
 	VideoCount             int                     `json:"video_count"`
 	ExternalEmbed          *ExternalEmbed          `json:"external_embed"`
 
-	// Perspective fields, carried because the api's perspective ranker reads
-	// them off a kNN hit like any other candidate field (api#368). The raw
-	// per-attribute perspective_scores map is deliberately *not* copied: the
-	// api only ever reads the combined score, and the raw attributes exist for
-	// training, which reads posts, not this corpus.
-	CombinedPerspectiveScore *float64 `json:"combined_perspective_score,omitempty"`
-	PerspectiveScoredAt      string   `json:"perspective_scored_at,omitempty"`
+	// Selected combined score and provenance, plus Perspective's own outcome
+	// timestamp. The api's perspective ranker reads the score and timestamp
+	// from a kNN hit. The raw
+	// per-attribute score maps are deliberately *not* copied: the api only
+	// ever reads the combined score, and the raw attributes exist for training,
+	// which reads posts, not this corpus. A score without metadata is a legacy
+	// Perspective result.
+	CombinedPerspectiveScore         *float64                          `json:"combined_perspective_score,omitempty"`
+	PerspectiveScoredAt              string                            `json:"perspective_scored_at,omitempty"`
+	CombinedPerspectiveScoreMetadata *CombinedPerspectiveScoreMetadata `json:"combined_perspective_score_metadata,omitempty"`
 }
 
 func (d QualityPostDoc) esAtURI() string     { return d.AtURI }
@@ -142,8 +145,9 @@ func qualityDocFromHit(hit Hit) (QualityPostDoc, bool) {
 		VideoCount:             src.VideoCount,
 		ExternalEmbed:          src.ExternalEmbed,
 
-		CombinedPerspectiveScore: src.CombinedPerspectiveScore,
-		PerspectiveScoredAt:      src.PerspectiveScoredAt,
+		CombinedPerspectiveScore:         src.CombinedPerspectiveScore,
+		PerspectiveScoredAt:              src.PerspectiveScoredAt,
+		CombinedPerspectiveScoreMetadata: src.CombinedPerspectiveScoreMetadata,
 	}, true
 }
 

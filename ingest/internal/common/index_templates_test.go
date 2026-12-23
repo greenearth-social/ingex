@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -187,5 +188,67 @@ func TestQualityPostIndexTemplateDoesNotStoreTopicScores(t *testing.T) {
 	}
 	if _, ok := properties["topic_scores"]; ok {
 		t.Error("topic_scores belongs only in the canonical posts index")
+	}
+}
+
+func TestPostIndexTemplatesSupportConstructiveScoreProvenance(t *testing.T) {
+	for _, name := range []string{"posts-ilm-index-template.yaml", "posts-quality-ilm-index-template.yaml"} {
+		t.Run(name, func(t *testing.T) {
+			doc := loadTemplateJSON(t, filepath.Join(templatesDir(t), name))
+			tmpl, ok := doc["template"].(map[string]any)
+			if !ok {
+				t.Fatal("template object is missing")
+			}
+			mappings, ok := tmpl["mappings"].(map[string]any)
+			if !ok {
+				t.Fatal("template.mappings object is missing")
+			}
+			properties, ok := mappings["properties"].(map[string]any)
+			if !ok {
+				t.Fatal("template.mappings.properties object is missing")
+			}
+
+			// Ranking keeps using the indexed scalar; provenance is additive.
+			wantScore := map[string]any{"type": "float", "index": true}
+			if !reflect.DeepEqual(properties["combined_perspective_score"], wantScore) {
+				t.Errorf("combined_perspective_score = %v, want %v", properties["combined_perspective_score"], wantScore)
+			}
+			wantMetadata := map[string]any{
+				"type":    "object",
+				"dynamic": false,
+				"properties": map[string]any{
+					"model_id":      map[string]any{"type": "keyword", "index": true},
+					"data_complete": map[string]any{"type": "boolean", "index": true},
+				},
+			}
+			if !reflect.DeepEqual(properties["combined_perspective_score_metadata"], wantMetadata) {
+				t.Errorf("combined_perspective_score_metadata = %v, want %v", properties["combined_perspective_score_metadata"], wantMetadata)
+			}
+
+			if name == "posts-quality-ilm-index-template.yaml" {
+				for _, field := range []string{"perspective_scores", "constructive_scores", "constructive_model_id", "constructive_scored_at"} {
+					if _, ok := properties[field]; ok {
+						t.Errorf("%s belongs only in the canonical posts index", field)
+					}
+				}
+				return
+			}
+
+			perspective, ok := properties["perspective_scores"].(map[string]any)
+			if !ok {
+				t.Fatal("perspective_scores mapping is missing")
+			}
+			if !reflect.DeepEqual(properties["constructive_scores"], perspective) {
+				t.Errorf("constructive_scores = %v, want the same attribute mapping as perspective_scores", properties["constructive_scores"])
+			}
+			wantModel := map[string]any{"type": "keyword", "index": true}
+			if !reflect.DeepEqual(properties["constructive_model_id"], wantModel) {
+				t.Errorf("constructive_model_id = %v, want %v", properties["constructive_model_id"], wantModel)
+			}
+			wantTimestamp := map[string]any{"type": "date", "format": "iso8601", "index": true}
+			if !reflect.DeepEqual(properties["constructive_scored_at"], wantTimestamp) {
+				t.Errorf("constructive_scored_at = %v, want %v", properties["constructive_scored_at"], wantTimestamp)
+			}
+		})
 	}
 }

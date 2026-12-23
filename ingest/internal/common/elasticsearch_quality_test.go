@@ -430,17 +430,22 @@ func TestBulkUpdateLikeCountsWithResults_RequestsOnlyLikeCount(t *testing.T) {
 // what keeps it true.
 func TestQualityDocFromHitCarriesPerspectiveFields(t *testing.T) {
 	score := 0.42
+	metadata := &CombinedPerspectiveScoreMetadata{ModelID: "constructive-v1", DataComplete: false}
 	hit := Hit{
 		Source: PostData{
-			AtURI:                    "at://did:plc:a/app.bsky.feed.post/1",
-			AuthorDID:                "did:plc:a",
-			CreatedAt:                "2026-07-22T10:00:00Z",
-			CombinedPerspectiveScore: &score,
-			PerspectiveScoredAt:      "2026-07-22T10:05:00Z",
+			AtURI:                            "at://did:plc:a/app.bsky.feed.post/1",
+			AuthorDID:                        "did:plc:a",
+			CreatedAt:                        "2026-07-22T10:00:00Z",
+			CombinedPerspectiveScore:         &score,
+			PerspectiveScoredAt:              "2026-07-22T10:05:00Z",
+			CombinedPerspectiveScoreMetadata: metadata,
 			// Present on the post, deliberately not copied: the corpus is
 			// lean, the api never reads the raw attributes, and training
 			// reads posts rather than this index.
-			PerspectiveScores: map[string]float64{"toxicity": 0.1},
+			PerspectiveScores:    map[string]float64{"toxicity": 0.1},
+			ConstructiveScores:   map[string]float64{"toxicity": 0.2},
+			ConstructiveModelID:  "constructive-v1",
+			ConstructiveScoredAt: "2026-12-22T00:00:00Z",
 		},
 		Fields: map[string]json.RawMessage{
 			"embeddings.ge_post_embedding": json.RawMessage(`[[0.1,0.2]]`),
@@ -457,13 +462,25 @@ func TestQualityDocFromHitCarriesPerspectiveFields(t *testing.T) {
 	if doc.PerspectiveScoredAt != "2026-07-22T10:05:00Z" {
 		t.Errorf("scored_at = %q", doc.PerspectiveScoredAt)
 	}
+	if doc.CombinedPerspectiveScoreMetadata == nil || *doc.CombinedPerspectiveScoreMetadata != *metadata {
+		t.Errorf("metadata = %+v, want %+v", doc.CombinedPerspectiveScoreMetadata, metadata)
+	}
 
 	encoded, err := json.Marshal(doc)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	if strings.Contains(string(encoded), "perspective_scores") {
-		t.Errorf("the lean corpus must not carry raw attribute scores: %s", encoded)
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &fields); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if got := string(fields["combined_perspective_score_metadata"]); got != `{"model_id":"constructive-v1","data_complete":false}` {
+		t.Errorf("metadata must retain explicit false completeness: %s", got)
+	}
+	for _, field := range []string{"perspective_scores", "constructive_scores", "constructive_model_id", "constructive_scored_at"} {
+		if _, present := fields[field]; present {
+			t.Errorf("the lean corpus must not carry %s: %s", field, encoded)
+		}
 	}
 }
 
@@ -491,5 +508,21 @@ func TestQualityDocFromHitOmitsAbsentPerspectiveFields(t *testing.T) {
 	}
 	if strings.Contains(string(encoded), "perspective") {
 		t.Errorf("absent perspective fields must be omitted entirely: %s", encoded)
+	}
+
+	// Legacy documents have a scalar score but no metadata. Promotion must
+	// preserve that absence rather than claim a completeness value.
+	score := 0.42
+	hit.Source.CombinedPerspectiveScore = &score
+	doc, ok = qualityDocFromHit(hit)
+	if !ok || doc.CombinedPerspectiveScore == nil || *doc.CombinedPerspectiveScore != score {
+		t.Fatalf("legacy score was not preserved: %+v", doc)
+	}
+	encoded, err = json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("marshal legacy score: %v", err)
+	}
+	if strings.Contains(string(encoded), "combined_perspective_score_metadata") {
+		t.Errorf("legacy score gained metadata: %s", encoded)
 	}
 }
