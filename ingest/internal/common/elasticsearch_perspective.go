@@ -13,10 +13,10 @@ import (
 // PerspectiveUpdate is one post's scoring outcome, ready to write.
 //
 // Scores and CombinedScore are nil for a post the API declined to score;
-// ScoredAt is still set, which is what marks it permanently unscorable rather
-// than merely not-yet-scored. A non-English post has Scores holding only the
-// multilingual attributes and CombinedScore nil: as far as ranking is
-// concerned it is unscorable, and its stamp keeps it out of the backfill.
+// ScoredAt is still set to stop further Perspective attempts. A non-English
+// post has Scores holding only the multilingual attributes and CombinedScore
+// nil: Perspective cannot supply a combined score, and its stamp keeps it out
+// of the Perspective backfill. This outcome does not determine backup scoring.
 type PerspectiveUpdate struct {
 	// Index is the concrete index holding the document, as the scan reported
 	// it in _index — never an alias. A bulk update addressed to an alias is
@@ -34,7 +34,7 @@ type PerspectiveUpdate struct {
 //
 // This is a partial `update` rather than a re-index for a reason worth keeping:
 // the documents it targets already carry their embeddings, and rewriting a
-// whole document to add three fields would mean reading those vectors back out
+// whole document to add scoring fields would mean reading those vectors back out
 // and re-sending them — the same trap BackfillQualityPosts documents, and a
 // large amount of traffic for a small change. A partial update leaves every
 // other field, embeddings included, untouched.
@@ -94,6 +94,10 @@ func BulkUpdatePerspectiveScores(ctx context.Context, client *elasticsearch.Clie
 		doc := map[string]interface{}{"perspective_scored_at": update.ScoredAt}
 		if update.CombinedScore != nil {
 			doc["combined_perspective_score"] = *update.CombinedScore
+			doc["combined_perspective_score_metadata"] = CombinedPerspectiveScoreMetadata{
+				ModelID:      "perspective",
+				DataComplete: true,
+			}
 		}
 		if len(update.Scores) > 0 {
 			doc["perspective_scores"] = update.Scores

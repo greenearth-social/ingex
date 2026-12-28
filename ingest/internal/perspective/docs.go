@@ -15,14 +15,14 @@ import (
 // perspective fields at all, so it still indexes, the api falls back to
 // scoring it live, and cmd/backfill_perspective can pick it up later.
 //
-// Posts that can never be scored — no text at all, or a language the API
+// Posts Perspective cannot score — no text at all, or a language the API
 // declines to rate — are stamped with perspective_scored_at and no score.
 // Non-English posts that the MultilingualAttributes retry could rate are
 // stamped the same way, with those raw scores attached but still no combined
 // score, so ranking treats them exactly as it did before they had any. That
 // distinction is what makes both the backfill and the api converge: an
-// unstamped post is retried forever, which for the permanently unscorable is
-// pure waste.
+// unstamped post is retried forever, even when Perspective cannot score it.
+// The stamp stops Perspective retries only; it does not decide backup scoring.
 //
 // Also a no-op while the destination index has not been confirmed to map the
 // Perspective fields — see IndexMappingReady. That case is indistinguishable
@@ -58,6 +58,10 @@ func AttachPerspectiveScores(ctx context.Context, b *BatchScorer, docs []common.
 			combined := results[i].Combined
 			doc.PerspectiveScores = results[i].Scores
 			doc.CombinedPerspectiveScore = &combined
+			doc.CombinedPerspectiveScoreMetadata = &common.CombinedPerspectiveScoreMetadata{
+				ModelID:      "perspective",
+				DataComplete: true,
+			}
 			doc.PerspectiveScoredAt = now
 			scored++
 		case OutcomePartiallyScored:
@@ -65,8 +69,8 @@ func AttachPerspectiveScores(ctx context.Context, b *BatchScorer, docs []common.
 			doc.PerspectiveScoredAt = now
 			partial++
 		case OutcomeUnsupportedLanguage, OutcomeNoContent:
-			// Stamped but unscored: permanently unscorable, so neither the
-			// backfill nor the api should ever ask about it again.
+			// Stamped but unscored by Perspective: neither the Perspective
+			// backfill nor the api should ask Perspective about it again.
 			doc.PerspectiveScoredAt = now
 			unscorable++
 		case OutcomeSkipped:

@@ -38,17 +38,26 @@ type ExtractPost struct {
 	// training a replacement classifier — the reason scoring moved to ingest
 	// in the first place.
 	//
-	// PerspectiveScores holds the raw per-attribute values; the combined score
-	// is a pointer so an absent score stays distinguishable from a genuine
-	// 0.0. PerspectiveScoredAt set with no combined score means "attempted,
-	// unscorable" — training must not read that as a missing row to retry.
-	// Those rows may still carry PerspectiveScores for the multilingual
-	// attributes only (toxicity, identity_attack, insult, threat): the
-	// non-English labels. A key absent from the map means "not requested",
-	// never 0.0.
+	// PerspectiveScores holds the raw Perspective attributes. The selected
+	// combined score identifies its attribute source in its metadata and is a
+	// pointer so an absent score stays distinguishable from a genuine 0.0.
+	// PerspectiveScoredAt records only Perspective's outcome. It can accompany
+	// partial multilingual labels (toxicity, identity_attack, insult, threat)
+	// or no labels; neither case should trigger another Perspective attempt
+	// or imply that a backup scorer cannot succeed. An absent attribute means
+	// no score for that attribute, never 0.0.
 	PerspectiveScores        map[string]float64 `json:"perspective_scores,omitempty" parquet:"perspective_scores,optional"`
 	CombinedPerspectiveScore *float64           `json:"combined_perspective_score,omitempty" parquet:"combined_perspective_score,optional"`
 	PerspectiveScoredAt      string             `json:"perspective_scored_at,omitempty" parquet:"perspective_scored_at,optional"`
+	// A score without metadata is a legacy Perspective result. Keep absent
+	// metadata distinct from an explicit data_complete=false result.
+	CombinedPerspectiveScoreMetadata *CombinedPerspectiveScoreMetadata `json:"combined_perspective_score_metadata,omitempty" parquet:"combined_perspective_score_metadata,optional"`
+
+	// Reserved for replacement-model results so extracts retain their labels
+	// and provenance when those results are present on post documents.
+	ConstructiveScores   map[string]float64 `json:"constructive_scores,omitempty" parquet:"constructive_scores,optional"`
+	ConstructiveModelID  string             `json:"constructive_model_id,omitempty" parquet:"constructive_model_id,optional"`
+	ConstructiveScoredAt string             `json:"constructive_scored_at,omitempty" parquet:"constructive_scored_at,optional"`
 }
 
 // HitToExtractPost converts an Elasticsearch Hit to an ExtractPost
@@ -65,9 +74,13 @@ func HitToExtractPost(hit Hit) ExtractPost {
 		ReplyParentURI:  hit.Source.ThreadParentPost,
 		ReplyRootURI:    hit.Source.ThreadRootPost,
 
-		PerspectiveScores:        hit.Source.PerspectiveScores,
-		CombinedPerspectiveScore: hit.Source.CombinedPerspectiveScore,
-		PerspectiveScoredAt:      hit.Source.PerspectiveScoredAt,
+		PerspectiveScores:                hit.Source.PerspectiveScores,
+		CombinedPerspectiveScore:         hit.Source.CombinedPerspectiveScore,
+		PerspectiveScoredAt:              hit.Source.PerspectiveScoredAt,
+		CombinedPerspectiveScoreMetadata: hit.Source.CombinedPerspectiveScoreMetadata,
+		ConstructiveScores:               hit.Source.ConstructiveScores,
+		ConstructiveModelID:              hit.Source.ConstructiveModelID,
+		ConstructiveScoredAt:             hit.Source.ConstructiveScoredAt,
 	}
 
 	// Export only the families in ExportedEmbeddingFamilies; anything else a

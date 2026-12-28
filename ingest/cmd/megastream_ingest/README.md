@@ -122,18 +122,41 @@ Google's Perspective API and the result is stored on the posts index as
 `perspective_scores` (the 15 raw PRC attribute scores, or 4 for non-English text), `combined_perspective_score`
 (the weighted PRC score in `[0, 1]`), and `perspective_scored_at`.
 
+`combined_perspective_score` is the selected combined score for ranking.
+`combined_perspective_score_metadata.model_id` identifies the model that supplied
+its attributes. The current Perspective-only pipeline writes
+`model_id: "perspective"` and `data_complete: true` when a combined score is available.
+Completeness means every attribute required by the combined-score formula was
+available from the selected model. In the current pipeline, partial and
+unscorable Perspective results have neither a combined score nor its metadata.
+Legacy combined scores without metadata are Perspective results. This metadata
+travels with the score into the quality corpus and Parquet exports.
+
+`constructive_scores` reserves a separate copy of the same raw attribute fields
+for one alternative model, identified by `constructive_model_id` and accompanied
+by `constructive_scored_at`. These optional fields are mapped and exported but
+are not populated by the current scorer.
+
+The intended future behavior is to score with both models and retain both raw
+results, even when Perspective succeeds. The combined score will prefer a usable
+Perspective attribute set, otherwise a usable backup set; partial Perspective
+attributes alone must not prevent fallback. Each scorer's timestamp and, for the
+backup, model ID describe its own outcome. A Perspective outcome does not decide
+backup eligibility, and an existing combined score does not mean both scorers
+have run. Dual scoring and fallback selection are not implemented yet.
+
 This exists so the api does not have to score candidates on the serving path,
 and so we accumulate a complete attribute-score corpus before the Perspective
 API sunsets in January — see greenearth-social/api#368. Replies are not scored.
 
-Three states are meaningful, and the api distinguishes all three:
+The current Perspective-only pipeline distinguishes these document states:
 
 | document state | meaning |
 |---|---|
-| all three fields set | scored |
-| `perspective_scored_at` and `perspective_scores`, no combined score | non-English: only the four multilingual attributes were scored (below). No PRC score, so ranking treats it as unscorable. Never retried. |
-| `perspective_scored_at` only | permanently unscorable — no text at all (an image-only post), or a language no attribute supports (Thai, Turkish). Never retried. |
-| no fields | not scored yet. The api scores it live; `backfill_perspective` fills it in. |
+| combined score present | scored |
+| `perspective_scored_at` and `perspective_scores`, no combined score | non-English: only the four multilingual attributes were scored (below). No Perspective-derived PRC score. Not retried with Perspective. |
+| `perspective_scored_at` only | unscorable by Perspective — no text at all (an image-only post), or a language no attribute supports (Thai, Turkish). Not retried with Perspective. |
+| no fields | no recorded Perspective outcome. The api scores it live; `backfill_perspective` fills it in. |
 
 **Non-English posts.** Every `*_EXPERIMENTAL` attribute in the PRC formula is
 English-only, and the API rejects a whole request if any one requested attribute
@@ -145,8 +168,9 @@ over four of fifteen attributes is a different quantity, and mixing the two
 would rank posts by language. The retry draws from the same rate limiter;
 `perspective.score.multilingual_count` counts successes, and
 `multilingual_unsupported_count`, `multilingual_skipped_count` and
-`multilingual_failed_count` the rest, all of which stamp the post unscorable as
-before. Posts stamped unscorable before the retry existed are not revisited.
+`multilingual_failed_count` the rest, all of which stamp the post unscorable by
+Perspective. Posts stamped unscorable before the retry existed are not revisited
+by Perspective scoring.
 
 `backfill_perspective` writes to the concrete index each post lives in, taken
 from the scan's `_index`, not to `--source-index`. That flag is normally the
@@ -231,7 +255,9 @@ destination index mapping the fields (below).
 >
 > So scoring is **gated on the mapping**: before writing, the service checks
 > that the current period index maps `combined_perspective_score`,
-> `perspective_scored_at` and `perspective_scores.*` as the template declares
+> `combined_perspective_score_metadata.model_id`,
+> `combined_perspective_score_metadata.data_complete`, `perspective_scored_at`
+> and `perspective_scores.*` as the template declares
 > them. While it does not, posts are indexed unscored — the same state as never
 > having been scored, so the api scores them live and `backfill_perspective`
 > can collect them later. The check re-runs each minute alongside `EnsureIndex`,
@@ -241,6 +267,33 @@ destination index mapping the fields (below).
 > `perspective.index_gate.ready` is `1` when scoring is live and `0` while
 > gated. Expect `0` for the remainder of the period after a mid-period deploy;
 > `0` past the following boundary means the template never landed.
+
+**Adding score metadata to existing indices.** Deploy the posts and quality-post
+templates, then add the metadata mapping to existing destination indices before
+deploying writers or running backfills. `posts-*` below includes the
+`posts-quality-*` indices; quality promotion and backfill writes do not use the
+ingest scoring gate. This additive mapping does not change existing scores or
+populate metadata on old documents.
+
+```http
+PUT /posts-*/_mapping
+{
+  "properties": {
+    "combined_perspective_score_metadata": {
+      "type": "object",
+      "dynamic": false,
+      "properties": {
+        "model_id": {"type": "keyword"},
+        "data_complete": {"type": "boolean"}
+      }
+    }
+  }
+}
+```
+
+The reserved constructive fields need no writes during this rollout. Before a
+future scorer uses them on older indices, apply their explicit mappings from
+the posts template as well.
 
 **Metrics.** `perspective.rate_limit.wait_ms` rises first when the budget starts
 binding; `perspective.rate_limit.throttled_count` shows how often. A non-zero

@@ -20,7 +20,7 @@ func esOK(w http.ResponseWriter, body string) {
 // The write is a partial update, not a re-index. A re-index would have to
 // carry the document's embeddings along with it — read back out of doc values
 // and re-sent — to avoid destroying them, which is a large amount of traffic to
-// add three fields. See the note on BackfillQualityPosts for the version of
+// add scoring fields. See the note on BackfillQualityPosts for the version of
 // this trap that already bit us.
 func TestBulkUpdatePerspectiveScoresUsesPartialUpdate(t *testing.T) {
 	var bulkBody string
@@ -74,11 +74,15 @@ func TestBulkUpdatePerspectiveScoresUsesPartialUpdate(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[1]), &doc); err != nil {
 		t.Fatalf("doc line is not JSON: %v", err)
 	}
-	if len(doc.Doc) != 3 {
-		t.Errorf("partial doc has %d fields (%v), want only the three perspective fields", len(doc.Doc), doc.Doc)
+	if len(doc.Doc) != 4 {
+		t.Errorf("partial doc has %d fields (%v), want only the four perspective fields", len(doc.Doc), doc.Doc)
 	}
 	if doc.Doc["combined_perspective_score"] != 0.75 {
 		t.Errorf("combined score = %v", doc.Doc["combined_perspective_score"])
+	}
+	scoreMetadata, ok := doc.Doc["combined_perspective_score_metadata"].(map[string]interface{})
+	if !ok || scoreMetadata["model_id"] != "perspective" || scoreMetadata["data_complete"] != true {
+		t.Errorf("combined score metadata = %v, want perspective with complete data", scoreMetadata)
 	}
 	if doc.Doc["perspective_scored_at"] != "2026-08-28T00:00:00Z" {
 		t.Errorf("scored_at = %v", doc.Doc["perspective_scored_at"])
@@ -137,6 +141,52 @@ func TestBulkUpdatePerspectiveScoresWritesZeroScore(t *testing.T) {
 	}
 	if !strings.Contains(bulkBody, `"combined_perspective_score":0`) {
 		t.Errorf("a 0.0 score was dropped from the update: %s", bulkBody)
+	}
+	var update struct {
+		Doc PostData `json:"doc"`
+	}
+	if err := json.Unmarshal([]byte(strings.Split(strings.TrimSpace(bulkBody), "\n")[1]), &update); err != nil {
+		t.Fatalf("doc line is not JSON: %v", err)
+	}
+	wantMetadata := CombinedPerspectiveScoreMetadata{ModelID: "perspective", DataComplete: true}
+	if got := update.Doc.CombinedPerspectiveScoreMetadata; got == nil || *got != wantMetadata {
+		t.Errorf("zero score metadata = %+v, want %+v", got, wantMetadata)
+	}
+}
+
+func TestBulkUpdatePerspectiveScoresWritesPartialScoresWithoutCombinedMetadata(t *testing.T) {
+	var bulkBody string
+	client, srv := newMockESClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bulkBody = readAll(t, r)
+		esOK(w, `{"took":1,"errors":false,"items":[{"update":{"_id":"x","status":200}}]}`)
+	}))
+	defer srv.Close()
+
+	updates := []PerspectiveUpdate{{
+		Index:    "posts-2026-w35",
+		AtURI:    "at://did:plc:a/app.bsky.feed.post/1",
+		Scores:   map[string]float64{"toxicity": 0.25},
+		ScoredAt: "2026-08-28T00:00:00Z",
+	}}
+	if _, err := BulkUpdatePerspectiveScores(t.Context(), client, updates, false, NewLogger(false)); err != nil {
+		t.Fatalf("BulkUpdatePerspectiveScores: %v", err)
+	}
+
+	docLine := strings.Split(strings.TrimSpace(bulkBody), "\n")[1]
+	var update struct {
+		Doc PostData `json:"doc"`
+	}
+	if err := json.Unmarshal([]byte(docLine), &update); err != nil {
+		t.Fatalf("doc line is not JSON: %v", err)
+	}
+	if got := update.Doc.PerspectiveScores["toxicity"]; got != 0.25 {
+		t.Errorf("toxicity = %v, want 0.25", got)
+	}
+	if update.Doc.PerspectiveScoredAt != updates[0].ScoredAt {
+		t.Errorf("scored_at = %q, want %q", update.Doc.PerspectiveScoredAt, updates[0].ScoredAt)
+	}
+	if strings.Contains(docLine, "combined_perspective_score") {
+		t.Errorf("partial scores must carry neither a combined score nor its metadata: %s", docLine)
 	}
 }
 

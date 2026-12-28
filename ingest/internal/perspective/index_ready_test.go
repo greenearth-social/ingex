@@ -13,9 +13,11 @@ import (
 // The mapping the posts index template produces.
 func templateTypes() map[string]string {
 	return map[string]string{
-		"combined_perspective_score":  "float",
-		"perspective_scored_at":       "date",
-		"perspective_scores.toxicity": "float",
+		"combined_perspective_score":                        "float",
+		"combined_perspective_score_metadata.model_id":      "keyword",
+		"combined_perspective_score_metadata.data_complete": "boolean",
+		"perspective_scored_at":                             "date",
+		"perspective_scores.toxicity":                       "float",
 	}
 }
 
@@ -31,6 +33,8 @@ func TestIndexMappingReadyOnTemplateMapping(t *testing.T) {
 func TestIndexMappingNotReadyWhenFieldsAbsent(t *testing.T) {
 	for _, missing := range []string{
 		"combined_perspective_score",
+		"combined_perspective_score_metadata.model_id",
+		"combined_perspective_score_metadata.data_complete",
 		"perspective_scored_at",
 		"perspective_scores.toxicity",
 	} {
@@ -80,6 +84,14 @@ func TestIndexMappingNotReadyWhenTimestampMappedAsText(t *testing.T) {
 	types["perspective_scored_at"] = "text"
 	if ready, _ := IndexMappingReady(types); ready {
 		t.Error("reported ready with perspective_scored_at mapped as text")
+	}
+}
+
+func TestIndexMappingNotReadyWhenMetadataModelDynamicallyMappedAsText(t *testing.T) {
+	types := templateTypes()
+	types["combined_perspective_score_metadata.model_id"] = "text"
+	if ready, _ := IndexMappingReady(types); ready {
+		t.Error("reported ready with metadata model_id mapped as text")
 	}
 }
 
