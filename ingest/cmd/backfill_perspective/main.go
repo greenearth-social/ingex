@@ -9,12 +9,8 @@
 // Safe to re-run and safe to interrupt: it selects on the absence of
 // perspective_scored_at, and writes are partial updates keyed by at_uri.
 //
-// This writes to the posts index only. The quality corpus carries its own copy
-// of the combined score (it is what two-tower kNN candidates are read back
-// from), and that copy is made at promotion time — so a backfill over posts
-// leaves already-promoted documents unscored. Run backfill_quality_index
-// afterwards to refresh them, or two-tower candidates keep arriving at the api
-// uncached however complete posts looks.
+// This writes Perspective's raw scores only. The combined score the api ranks by
+// comes from DiD: see cmd/backfill_did.
 //
 // See greenearth-social/api#368.
 package main

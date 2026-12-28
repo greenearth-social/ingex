@@ -218,8 +218,11 @@ func TestBackfillScoresAndWrites(t *testing.T) {
 	if len(es.bulkBodies) != 1 {
 		t.Fatalf("wrote %d bulk requests, want 1", len(es.bulkBodies))
 	}
-	if !strings.Contains(es.bulkBodies[0], "combined_perspective_score") {
+	if !strings.Contains(es.bulkBodies[0], `"perspective_scores"`) {
 		t.Errorf("bulk body carries no scores: %s", es.bulkBodies[0])
+	}
+	if strings.Contains(es.bulkBodies[0], "combined_perspective_score") {
+		t.Errorf("the combined score is DiD's to set: %s", es.bulkBodies[0])
 	}
 }
 

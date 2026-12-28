@@ -18,8 +18,9 @@ import (
 // Posts Perspective cannot score — no text at all, or a language the API
 // declines to rate — are stamped with perspective_scored_at and no score.
 // Non-English posts that the MultilingualAttributes retry could rate are
-// stamped the same way, with those raw scores attached but still no combined
-// score; did.SelectCombinedScores can give them one from DiD's attributes. That
+// stamped the same way, with those raw scores attached but no combined score. The
+// combined score set here does not last: did.SelectCombinedScores replaces it
+// with one from DiD's attributes. That
 // distinction is what makes both the backfill and the api converge: an
 // unstamped post is retried forever, even when Perspective cannot score it.
 // The stamp stops Perspective retries only; it does not decide backup scoring.

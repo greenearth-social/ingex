@@ -124,14 +124,13 @@ Google's Perspective API and the result is stored on the posts index as
 (the weighted PRC score in `[0, 1]`), and `perspective_scored_at`.
 
 DiD scores every post as well (next section), and the two sets of raw scores are
-stored side by side. `combined_perspective_score` is computed from one of them.
-For English posts that is DiD's, or Perspective's if DiD did not answer. For
-other languages it is Perspective's if it scored all 15 attributes, otherwise
-DiD's.
-`combined_perspective_score_metadata` says which, in `model_id` (`perspective` or
-a DiD version such as `keepmesane-v1`), with `data_complete: true` because a
-combined score is only ever computed from all 15. A combined score without
-metadata predates it and is Perspective's. The score and its metadata travel
+stored side by side. `combined_perspective_score` is computed from DiD's only: a
+post DiD did not score has none, even if Perspective scored it. Ranking then
+behaves as it will once Perspective shuts down on 2026-12-31. Older posts may
+have Perspective's instead. `combined_perspective_score_metadata` says which, in
+`model_id` (`perspective` or a DiD version such as `keepmesane-v1`), with
+`data_complete: true` because a combined score is only ever computed from all 15.
+A combined score without metadata predates it and is Perspective's. The score and its metadata travel
 together into the quality corpus and Parquet exports.
 
 This exists so the api does not have to score candidates on the serving path,
@@ -142,17 +141,17 @@ Each scorer's timestamp describes only its own outcome:
 
 | fields | meaning |
 |---|---|
-| `perspective_scored_at`, `perspective_scores` with 15 keys | Perspective scored it. Supplies the combined score unless the post is English and DiD scored it too |
+| `perspective_scored_at`, `perspective_scores` with 15 keys | Perspective scored it |
 | `perspective_scored_at`, `perspective_scores` with 4 keys | not English: Perspective scored only the multilingual attributes (below) |
 | `perspective_scored_at` only | Perspective cannot score it: no text, or a language no attribute supports (Thai, Turkish) |
 | no `perspective_scored_at` | no answer from Perspective. `backfill_perspective` retries it |
-| `constructive_scored_at`, `constructive_scores` | DiD scored it |
+| `constructive_scored_at`, `constructive_scores` | DiD scored it, and supplied the combined score |
 | `constructive_scored_at` only | no text to score |
 | no `constructive_scored_at` | no answer from DiD. `backfill_did` retries it |
 
-A post that has text but no combined score got a full answer from neither. The
-api scores it live with DiD if its `language` is `en` and `perspective_scored_at`
-is not set.
+A post that has text but no combined score got no answer from DiD. The api
+scores it live with DiD if its `language` is `en` and `perspective_scored_at` is
+not set.
 
 **Non-English posts.** Every `*_EXPERIMENTAL` attribute in the PRC formula is
 English-only, and the API rejects a whole request if any one requested attribute
@@ -348,7 +347,7 @@ costs every batch its full scoring budget in timeouts and retries.
 `perspective.circuit.open_gauge` is `1` while paused, and
 `perspective.score.unavailable_count` counts the posts passed over. Perspective
 shuts down on 2026-12-31: from then on the gauge stays at `1` until
-`GE_PERSPECTIVE_API_KEY` is removed, and DiD supplies every combined score.
+`GE_PERSPECTIVE_API_KEY` is removed.
 
 **DiD Scoring:**
 
@@ -413,8 +412,8 @@ scoring (`--no-did`) they are not loaded, and `language` is not written.
 nothing is being scored. `did.rate_limit.wait_ms` rising means the share above is
 too small, and `did.score.rate_limited_count` means the shares together exceed
 the account's limit. `posts.did.skipped_count` and `posts.did.failed_count` count
-posts indexed without DiD scores, and `posts.combined_score.did_count` those whose
-combined score came from DiD.
+posts indexed without DiD scores, and `posts.combined_score.did_count` those with
+a combined score.
 
 ## Usage
 

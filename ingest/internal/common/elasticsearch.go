@@ -93,8 +93,8 @@ type PostDoc struct {
 	VideoTranscriptLanguage string                  `json:"video_transcript_language"`
 
 	// Raw Perspective attributes and the selected combined score for ranking.
-	// The combined score's attribute source is identified by its metadata: a
-	// complete Perspective result if there is one, otherwise DiD's.
+	// The combined score's attribute source is identified by its metadata. It is
+	// DiD's on new posts; older ones may have Perspective's.
 	//
 	// CombinedPerspectiveScore is a pointer because 0.0 is a meaningful score
 	// (maximally toxic) that a plain float64 with omitempty would omit.

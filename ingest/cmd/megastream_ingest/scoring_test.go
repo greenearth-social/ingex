@@ -140,20 +140,24 @@ func TestIndexDocumentsStoresBothScorersResults(t *testing.T) {
 		if len(doc.ConstructiveScores) != 15 || doc.ConstructiveModelID != did.DefaultModel || doc.ConstructiveScoredAt == "" {
 			t.Errorf("%s is missing DiD's scores", doc.AtURI)
 		}
-		want := "perspective"
-		if strings.HasPrefix(doc.Content, "ja:") {
-			want = did.DefaultModel
-		}
-		if modelOf(doc) != want {
-			t.Errorf("%q took its combined score from %q, want %q", doc.Content, modelOf(doc), want)
+		if modelOf(doc) != did.DefaultModel {
+			t.Errorf("%q took its combined score from %q, want %q", doc.Content, modelOf(doc), did.DefaultModel)
 		}
 	}
 }
 
-func TestIndexDocumentsFallsBackWhenPerspectiveIsDown(t *testing.T) {
+func TestIndexDocumentsScoresWhenPerspectiveIsDown(t *testing.T) {
 	for _, doc := range indexWith(t, t.Context(), down, didWorking, "a", "b", "c") {
 		if modelOf(doc) != did.DefaultModel || doc.PerspectiveScoredAt != "" {
 			t.Errorf("combined score from %q, perspective_scored_at %q", modelOf(doc), doc.PerspectiveScoredAt)
+		}
+	}
+}
+
+func TestIndexDocumentsDoesNotFallBackToPerspective(t *testing.T) {
+	for _, doc := range indexWith(t, t.Context(), perspectiveEnglishOnly, down, "a", "b") {
+		if modelOf(doc) != "" || doc.CombinedPerspectiveScore != nil || len(doc.PerspectiveScores) == 0 {
+			t.Errorf("want Perspective's raw scores and no combined score, got %+v", doc)
 		}
 	}
 }

@@ -182,49 +182,47 @@ func TestRateLimitCountsTexts(t *testing.T) {
 }
 
 func TestSelectCombinedScores(t *testing.T) {
-	kept := 0.0 // a real score, the most toxic there is
-	perspectiveMetadata := &common.CombinedPerspectiveScoreMetadata{ModelID: "perspective", DataComplete: true}
+	fromPerspective := func(doc common.PostDoc) common.PostDoc {
+		score := 0.9
+		doc.PerspectiveScores = fullScores(0.9)
+		doc.CombinedPerspectiveScore = &score
+		doc.CombinedPerspectiveScoreMetadata = &common.CombinedPerspectiveScoreMetadata{ModelID: "perspective", DataComplete: true}
+		return doc
+	}
 	incomplete := fullScores(0.9)
 	delete(incomplete, "threat")
 
 	docs := []common.PostDoc{
-		{AtURI: "not English", Language: "fr", CombinedPerspectiveScore: &kept, CombinedPerspectiveScoreMetadata: perspectiveMetadata,
-			ConstructiveScores: fullScores(0.9), ConstructiveModelID: DefaultModel},
-		{AtURI: "English without DiD", Language: "en", CombinedPerspectiveScore: &kept, CombinedPerspectiveScoreMetadata: perspectiveMetadata},
-		{AtURI: "English", Language: "en", CombinedPerspectiveScore: &kept, CombinedPerspectiveScoreMetadata: perspectiveMetadata,
-			ConstructiveScores: fullScores(0), ConstructiveModelID: DefaultModel},
-		{AtURI: "partial", Language: "de", PerspectiveScores: map[string]float64{"toxicity": 0.1}, PerspectiveScoredAt: "2026-12-28T00:00:00Z",
-			ConstructiveScores: fullScores(0), ConstructiveModelID: DefaultModel},
+		fromPerspective(common.PostDoc{AtURI: "both", Language: "en", ConstructiveScores: fullScores(0), ConstructiveModelID: DefaultModel}),
+		fromPerspective(common.PostDoc{AtURI: "both, not English", Language: "fr", ConstructiveScores: fullScores(0), ConstructiveModelID: DefaultModel}),
+		{AtURI: "DiD only", ConstructiveScores: fullScores(0), ConstructiveModelID: DefaultModel},
+		// Perspective is no backup for DiD.
+		fromPerspective(common.PostDoc{AtURI: "Perspective only", Language: "en"}),
+		fromPerspective(common.PostDoc{AtURI: "incomplete", ConstructiveScores: incomplete, ConstructiveModelID: DefaultModel}),
 		{AtURI: "neither"},
-		// A non-English post during a DiD outage: four attributes are not enough.
-		{AtURI: "partial without DiD", PerspectiveScoredAt: "2026-12-28T00:00:00Z", PerspectiveScores: map[string]float64{
-			"toxicity": 0.1, "identity_attack": 0.1, "insult": 0.1, "threat": 0.1}},
-		{AtURI: "incomplete", ConstructiveScores: incomplete, ConstructiveModelID: DefaultModel},
 	}
-	if got := SelectCombinedScores(docs); got != 2 {
-		t.Errorf("%d posts took DiD's score, want 2", got)
+	if got := SelectCombinedScores(docs); got != 3 {
+		t.Errorf("%d posts have a combined score, want 3", got)
 	}
 
-	for _, doc := range docs[:2] {
-		if doc.CombinedPerspectiveScore != &kept || doc.CombinedPerspectiveScoreMetadata != perspectiveMetadata {
-			t.Errorf("%s: Perspective's combined score was replaced", doc.AtURI)
-		}
-	}
 	want := common.CombinedPerspectiveScoreMetadata{ModelID: DefaultModel, DataComplete: true}
-	for _, doc := range docs[2:4] {
+	for _, doc := range docs[:3] {
 		if doc.CombinedPerspectiveScore == nil || math.Abs(*doc.CombinedPerspectiveScore-0.5) > 1e-9 ||
 			doc.CombinedPerspectiveScoreMetadata == nil || *doc.CombinedPerspectiveScoreMetadata != want {
-			t.Errorf("%s: did not take DiD's score: %+v", doc.AtURI, doc)
+			t.Errorf("%s: combined score is not DiD's: %+v", doc.AtURI, doc)
 		}
 	}
-	for _, doc := range docs[4:] {
+	for _, doc := range docs[3:] {
 		if doc.CombinedPerspectiveScore != nil || doc.CombinedPerspectiveScoreMetadata != nil {
-			t.Errorf("%s gained a combined score", doc.AtURI)
+			t.Errorf("%s has a combined score", doc.AtURI)
 		}
+	}
+	if len(docs[0].PerspectiveScores) != 15 {
+		t.Error("Perspective's raw scores were lost")
 	}
 }
 
-func TestFallbackScoreOfZeroIsStored(t *testing.T) {
+func TestCombinedScoreOfZeroIsStored(t *testing.T) {
 	worst := make(map[string]float64)
 	for _, key := range perspective.StorageKeys() {
 		worst[key] = 0

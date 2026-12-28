@@ -92,34 +92,26 @@ func CombinedScore(scores map[string]float64, modelID string) (*float64, *common
 	return &combined, &common.CombinedPerspectiveScoreMetadata{ModelID: modelID, DataComplete: true}
 }
 
-// SelectCombinedScores decides which scorer each doc's combined score comes
-// from. Perspective's is already in place when it gave one.
+// SelectCombinedScores gives each doc a combined score computed from DiD's
+// attributes, or none if DiD did not score it.
 //
-// For English posts DiD's score replaces it, so that we see how DiD ranks before
-// Perspective shuts down on 2026-12-31. Perspective's stays only if DiD did not
-// answer.
+// Perspective's combined score is discarded, even where DiD has nothing to
+// replace it with. Perspective shuts down on 2026-12-31, and this makes ranking
+// behave now as it will then. Its raw scores are kept, for comparison.
 //
-// For other languages Perspective's is kept if it gave one. DiD is much less
-// reliable there, so the api ranks a post with DiD's score as if it had none,
-// going by its language, and replacing Perspective's would lose a usable score.
-// Usually there is nothing to keep, because Perspective returns only four of the
-// fifteen attributes for these posts. They get DiD's score, for study.
+// DiD is much less reliable outside English. Those posts get a combined score
+// for study, but the api ranks them as if they had none, going by their
+// language.
 //
-// Returns how many docs took DiD's score.
+// Returns how many docs have a combined score.
 func SelectCombinedScores(docs []common.PostDoc) int {
-	taken := 0
+	combined := 0
 	for i := range docs {
 		doc := &docs[i]
-		if doc.CombinedPerspectiveScore != nil && doc.Language != language.English {
-			continue
+		doc.CombinedPerspectiveScore, doc.CombinedPerspectiveScoreMetadata = CombinedScore(doc.ConstructiveScores, doc.ConstructiveModelID)
+		if doc.CombinedPerspectiveScore != nil {
+			combined++
 		}
-		combined, metadata := CombinedScore(doc.ConstructiveScores, doc.ConstructiveModelID)
-		if combined == nil {
-			continue
-		}
-		doc.CombinedPerspectiveScore = combined
-		doc.CombinedPerspectiveScoreMetadata = metadata
-		taken++
 	}
-	return taken
+	return combined
 }
