@@ -367,6 +367,7 @@ func TestHitToExtractPostCarriesConstructiveScores(t *testing.T) {
 			ConstructiveScores:               map[string]float64{"toxicity": 0.0, "reasoning_experimental": 0.75},
 			ConstructiveModelID:              "constructive-v1",
 			ConstructiveScoredAt:             "2026-12-22T00:00:00Z",
+			Language:                         "en",
 		},
 	})
 
@@ -378,6 +379,9 @@ func TestHitToExtractPostCarriesConstructiveScores(t *testing.T) {
 	}
 	if post.ConstructiveModelID != "constructive-v1" || post.ConstructiveScoredAt != "2026-12-22T00:00:00Z" {
 		t.Errorf("constructive provenance = %q, %q", post.ConstructiveModelID, post.ConstructiveScoredAt)
+	}
+	if post.Language != "en" {
+		t.Errorf("language = %q, want en", post.Language)
 	}
 }
 

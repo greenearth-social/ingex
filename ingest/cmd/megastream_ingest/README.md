@@ -149,15 +149,16 @@ Each scorer's timestamp describes only its own outcome:
 | no `constructive_scored_at` | no answer from DiD. `backfill_did` retries it |
 
 A post that has text but no combined score got a full answer from neither. The
-api scores it live, unless `perspective_scored_at` is set.
+api scores it live with DiD if its `language` is `en` and `perspective_scored_at`
+is not set.
 
 **Non-English posts.** Every `*_EXPERIMENTAL` attribute in the PRC formula is
 English-only, and the API rejects a whole request if any one requested attribute
 does not support the detected language — between a third and over half of posts,
 depending on the hour. When that happens ingest retries once with just
 `toxicity`, `identity_attack`, `insult` and `threat`, which cover most major
-languages, and stores those raw scores. DiD supplies the combined score. The PRC score
-over four of fifteen attributes is a different quantity, and mixing the two
+languages, and stores those raw scores. DiD supplies the combined score, though
+the api does not rank by it (see **Language** below). The PRC score over four of fifteen attributes is a different quantity, and mixing the two
 would rank posts by language. The retry draws from the same rate limiter;
 `perspective.score.multilingual_count` counts successes, and
 `multilingual_unsupported_count`, `multilingual_skipped_count` and
@@ -251,8 +252,7 @@ destination index mapping the fields (below).
 > `combined_perspective_score_metadata.data_complete`, `perspective_scored_at`
 > and `perspective_scores.*` as the template declares
 > them. While it does not, posts are indexed unscored — the same state as never
-> having been scored, so the api scores them live and `backfill_perspective`
-> can collect them later. The check re-runs each minute alongside `EnsureIndex`,
+> having been scored, so `backfill_perspective` can collect them later. The check re-runs each minute alongside `EnsureIndex`,
 > so a deploy landing mid-period needs no intervention: the next period index is
 > created from the current template and scoring starts at the boundary.
 >
@@ -277,7 +277,8 @@ PUT /posts-*/_mapping
         "model_id": {"type": "keyword"},
         "data_complete": {"type": "boolean"}
       }
-    }
+    },
+    "language": {"type": "keyword"}
   }
 }
 
@@ -370,6 +371,23 @@ go run ./cmd/backfill_did --since 2027-01-14T09:00:00Z --until 2027-01-14T11:30:
 It takes 20 texts/s of the shared limit (`--tps`), so a full day of posts takes
 about a day, stops if DiD stops answering, and can be re-run. It keeps
 combined scores that Perspective supplied.
+
+**Language.** DiD tracks Perspective closely in English, but much less so in
+other languages: on a stage sample the two correlated at 0.99 on toxicity for
+English posts and 0.70 for the rest, and for the eleven English-only attributes
+there is nothing to compare with. So ingest records each post's `language`
+(ISO 639-1, or `und` when there are no words or too few to tell), and the api
+uses a DiD combined score only when it is `en`. Other posts rank as if they had
+no score, which is how Perspective's refusal of them has always worked. The DiD
+scores are stored either way.
+
+Detection runs in process with `lingua-go`, ignoring links, mentions and
+hashtags. It is meant for telling English from the rest, so do not rely on it to
+tell, say, Spanish from Portuguese. Against Perspective's own verdicts it
+recognises 95% of English posts, and mistakes for English about 1% of those it
+rated in another language and 3% of those it could not rate at all. Its models
+add several seconds to startup and about 800 MB to memory use; without DiD
+scoring (`--no-did`) they are not loaded, and `language` is not written.
 
 - `GE_DID_API_KEY` - API key (GSM secret `did-api-key-{env}`). Required, except with `--no-did` or `--dry-run`
 - `GE_DID_HOST` - API host override (default: `https://models.dignityindifference.org`); the devenv points this at its local stub

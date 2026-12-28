@@ -58,6 +58,9 @@ type ExtractPost struct {
 	ConstructiveScores   map[string]float64 `json:"constructive_scores,omitempty" parquet:"constructive_scores,optional"`
 	ConstructiveModelID  string             `json:"constructive_model_id,omitempty" parquet:"constructive_model_id,optional"`
 	ConstructiveScoredAt string             `json:"constructive_scored_at,omitempty" parquet:"constructive_scored_at,optional"`
+
+	// ISO 639-1 code of RecordText's language, or "und". See PostDoc.
+	Language string `json:"language,omitempty" parquet:"language,optional"`
 }
 
 // HitToExtractPost converts an Elasticsearch Hit to an ExtractPost
@@ -81,6 +84,7 @@ func HitToExtractPost(hit Hit) ExtractPost {
 		ConstructiveScores:               hit.Source.ConstructiveScores,
 		ConstructiveModelID:              hit.Source.ConstructiveModelID,
 		ConstructiveScoredAt:             hit.Source.ConstructiveScoredAt,
+		Language:                         hit.Source.Language,
 	}
 
 	// Export only the families in ExportedEmbeddingFamilies; anything else a

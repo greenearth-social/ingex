@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/greenearth/ingest/internal/common"
+	"github.com/greenearth/ingest/internal/language"
 	"github.com/greenearth/ingest/internal/perspective"
 )
 
@@ -101,6 +102,24 @@ func TestAttachScoresIsolatesAFailedChunk(t *testing.T) {
 	}
 }
 
+// The api scores posts that DiD missed here, but only English ones, so it needs
+// the language most when DiD is down.
+func TestAttachScoresSetsLanguageEvenWhenScoringFails(t *testing.T) {
+	server := fakeService(t, func(w http.ResponseWriter, _ *http.Request, _ scoreRequest) {
+		w.WriteHeader(http.StatusBadRequest)
+	})
+	docs := posts("I hadn't thought of it that way, thanks for explaining.", "あなたの意見に感謝します。", "👍", "")
+	_, unscorable, _, failed := AttachScores(t.Context(), testScorer(server.URL, 8), docs)
+	if failed != 3 || unscorable != 1 {
+		t.Errorf("failed %d, unscorable %d; want 3 and 1", failed, unscorable)
+	}
+	for i, want := range []string{"en", "ja", language.Undetermined, language.Undetermined} {
+		if docs[i].Language != want {
+			t.Errorf("post %d: language = %q, want %q", i, docs[i].Language, want)
+		}
+	}
+}
+
 func TestAttachScoresIsNoOpWithoutScorerOrMapping(t *testing.T) {
 	docs := posts("a")
 	AttachScores(t.Context(), nil, docs)
@@ -111,8 +130,8 @@ func TestAttachScoresIsNoOpWithoutScorerOrMapping(t *testing.T) {
 	scorer := testScorer(server.URL, 8)
 	scorer.SetIndexReady(false)
 	AttachScores(t.Context(), scorer, docs)
-	if docs[0].ConstructiveScoredAt != "" {
-		t.Error("post was stamped")
+	if docs[0].ConstructiveScoredAt != "" || docs[0].Language != "" {
+		t.Error("post gained fields the index does not map")
 	}
 }
 

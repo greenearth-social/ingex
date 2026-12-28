@@ -116,6 +116,11 @@ type PostDoc struct {
 	ConstructiveScores   map[string]float64 `json:"constructive_scores,omitempty"`
 	ConstructiveModelID  string             `json:"constructive_model_id,omitempty"`
 	ConstructiveScoredAt string             `json:"constructive_scored_at,omitempty"`
+
+	// Language is what Content is written in (ISO 639-1), or "und" if that
+	// cannot be told. The api uses a combined score from DiD only when this is
+	// "en". Absent on posts indexed before it was added.
+	Language string `json:"language,omitempty"`
 }
 
 func (d PostDoc) esAtURI() string     { return d.AtURI }
@@ -1057,6 +1062,8 @@ type PostData struct {
 	ConstructiveScores   map[string]float64 `json:"constructive_scores,omitempty"`
 	ConstructiveModelID  string             `json:"constructive_model_id,omitempty"`
 	ConstructiveScoredAt string             `json:"constructive_scored_at,omitempty"`
+
+	Language string `json:"language,omitempty"`
 }
 
 // LikeData represents the _source field of a like search hit

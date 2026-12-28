@@ -41,15 +41,15 @@ type QualityPostDoc struct {
 	ExternalEmbed          *ExternalEmbed          `json:"external_embed"`
 
 	// Selected combined score and provenance, plus Perspective's own outcome
-	// timestamp. The api's perspective ranker reads the score and timestamp
-	// from a kNN hit. The raw
-	// per-attribute score maps are deliberately *not* copied: the api only
+	// timestamp and the post's language, which together tell the api's
+	// perspective ranker whether to use the score. The raw per-attribute score maps are deliberately *not* copied: the api only
 	// ever reads the combined score, and the raw attributes exist for training,
 	// which reads posts, not this corpus. A score without metadata is a legacy
 	// Perspective result.
 	CombinedPerspectiveScore         *float64                          `json:"combined_perspective_score,omitempty"`
 	PerspectiveScoredAt              string                            `json:"perspective_scored_at,omitempty"`
 	CombinedPerspectiveScoreMetadata *CombinedPerspectiveScoreMetadata `json:"combined_perspective_score_metadata,omitempty"`
+	Language                         string                            `json:"language,omitempty"`
 }
 
 func (d QualityPostDoc) esAtURI() string     { return d.AtURI }
@@ -148,6 +148,7 @@ func qualityDocFromHit(hit Hit) (QualityPostDoc, bool) {
 		CombinedPerspectiveScore:         src.CombinedPerspectiveScore,
 		PerspectiveScoredAt:              src.PerspectiveScoredAt,
 		CombinedPerspectiveScoreMetadata: src.CombinedPerspectiveScoreMetadata,
+		Language:                         src.Language,
 	}, true
 }
 

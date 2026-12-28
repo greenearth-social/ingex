@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/greenearth/ingest/internal/common"
+	"github.com/greenearth/ingest/internal/language"
 	"github.com/greenearth/ingest/internal/perspective"
 )
 
@@ -21,12 +22,17 @@ var RequiredIndexFields = map[string]string{
 	"combined_perspective_score":                        "float",
 	"combined_perspective_score_metadata.model_id":      "keyword",
 	"combined_perspective_score_metadata.data_complete": "boolean",
+	"language": "keyword",
 }
 
-// AttachScores scores docs and sets their constructive fields in place. No-op
-// when b is nil, or while the destination index is not known to map the fields.
+// AttachScores scores docs and sets their constructive fields and language in
+// place. No-op when b is nil, or while the destination index is not known to map
+// the fields.
 //
-// It touches nothing but the constructive fields, so it can run at the same
+// The language is set whether or not DiD answers, because the api needs it to
+// decide whether to score a post that DiD missed here.
+//
+// It touches nothing but those fields, so it can run at the same
 // time as perspective.AttachPerspectiveScores over the same docs. Call
 // SelectCombinedScores once both are done.
 //
@@ -39,8 +45,9 @@ func AttachScores(ctx context.Context, b *BatchScorer, docs []common.PostDoc) (s
 	}
 
 	inputs := make([]ScoreInput, len(docs))
-	for i, doc := range docs {
-		inputs[i] = ScoreInput{AtURI: doc.AtURI, Content: doc.Content}
+	for i := range docs {
+		docs[i].Language = language.Detect(docs[i].Content)
+		inputs[i] = ScoreInput{AtURI: docs[i].AtURI, Content: docs[i].Content}
 	}
 
 	results := b.Score(ctx, inputs)
@@ -90,7 +97,9 @@ func CombinedScore(scores map[string]float64, modelID string) (*float64, *common
 //
 // Perspective is preferred while it lasts, so that scores stay comparable with
 // everything already indexed. The usual reason for falling back is a non-English
-// post, for which Perspective returns only four of the fifteen attributes.
+// post, for which Perspective returns only four of the fifteen attributes. DiD
+// is much less reliable on those, so the score is stored for study but the api
+// ranks the post as if it had none, going by its language.
 //
 // Returns how many docs took DiD's score.
 func SelectCombinedScores(docs []common.PostDoc) int {

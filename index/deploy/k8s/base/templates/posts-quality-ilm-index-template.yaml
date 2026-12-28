@@ -102,6 +102,10 @@ data:
               "type": "date",
               "format": "iso8601",
               "index": true
+            },
+            "language": {
+              "type": "keyword",
+              "index": true
             }
           }
         }
