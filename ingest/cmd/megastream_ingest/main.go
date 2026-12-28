@@ -820,7 +820,8 @@ func indexDocuments(ctx context.Context, msgs []common.MegaStreamMessage, esClie
 	// The enrichments hit different services and share no state, so running
 	// them concurrently costs the batch the slowest one rather than their sum.
 	// They write disjoint fields of the same PostDoc slice, which is safe: none
-	// resizes it or touches another's fields.
+	// resizes it or touches another's fields. Copying a whole PostDoc counts as
+	// touching them all, so each works through a pointer.
 	var enrich sync.WaitGroup
 	enrich.Add(3)
 	go func() {

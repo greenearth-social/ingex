@@ -158,8 +158,9 @@ does not support the detected language — between a third and over half of post
 depending on the hour. When that happens ingest retries once with just
 `toxicity`, `identity_attack`, `insult` and `threat`, which cover most major
 languages, and stores those raw scores. DiD supplies the combined score, though
-the api does not rank by it (see **Language** below). The PRC score over four of fifteen attributes is a different quantity, and mixing the two
-would rank posts by language. The retry draws from the same rate limiter;
+the api does not rank by it (see **Language** below). The PRC score over four of
+fifteen attributes is a different quantity, and mixing the two would rank posts
+by language. The retry draws from the same rate limiter;
 `perspective.score.multilingual_count` counts successes, and
 `multilingual_unsupported_count`, `multilingual_skipped_count` and
 `multilingual_failed_count` the rest, all of which stamp the post unscorable by

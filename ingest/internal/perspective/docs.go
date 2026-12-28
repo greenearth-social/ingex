@@ -36,7 +36,8 @@ func AttachPerspectiveScores(ctx context.Context, b *BatchScorer, docs []common.
 	}
 
 	inputs := make([]ScoreInput, len(docs))
-	for i, doc := range docs {
+	for i := range docs {
+		doc := &docs[i] // not a copy, which would read fields DiD's step is writing
 		inputs[i] = ScoreInput{AtURI: doc.AtURI, Content: doc.Content}
 	}
 
