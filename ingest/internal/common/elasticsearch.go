@@ -93,8 +93,8 @@ type PostDoc struct {
 	VideoTranscriptLanguage string                  `json:"video_transcript_language"`
 
 	// Raw Perspective attributes and the selected combined score for ranking.
-	// The combined score's attribute source is identified by its metadata;
-	// current ingestion only computes it from complete Perspective results.
+	// The combined score's attribute source is identified by its metadata: a
+	// complete Perspective result if there is one, otherwise DiD's.
 	//
 	// CombinedPerspectiveScore is a pointer because 0.0 is a meaningful score
 	// (maximally toxic) that a plain float64 with omitempty would omit.
@@ -111,11 +111,16 @@ type PostDoc struct {
 	CombinedPerspectiveScoreMetadata *CombinedPerspectiveScoreMetadata `json:"combined_perspective_score_metadata,omitempty"`
 
 	// One alternative model's raw attributes, kept separately from Perspective's
-	// labels. Reserved for future scorers; current ingestion leaves these absent.
+	// labels: DiD's, written by internal/did (ingex#579).
 	// Its model ID and timestamp track that scorer's outcome independently.
 	ConstructiveScores   map[string]float64 `json:"constructive_scores,omitempty"`
 	ConstructiveModelID  string             `json:"constructive_model_id,omitempty"`
 	ConstructiveScoredAt string             `json:"constructive_scored_at,omitempty"`
+
+	// Language is what Content is written in (ISO 639-1), or "und" if that
+	// cannot be told. The api uses a combined score from DiD only when this is
+	// "en". Absent on posts indexed before it was added.
+	Language string `json:"language,omitempty"`
 }
 
 func (d PostDoc) esAtURI() string     { return d.AtURI }
@@ -1057,6 +1062,8 @@ type PostData struct {
 	ConstructiveScores   map[string]float64 `json:"constructive_scores,omitempty"`
 	ConstructiveModelID  string             `json:"constructive_model_id,omitempty"`
 	ConstructiveScoredAt string             `json:"constructive_scored_at,omitempty"`
+
+	Language string `json:"language,omitempty"`
 }
 
 // LikeData represents the _source field of a like search hit

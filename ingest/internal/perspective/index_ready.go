@@ -1,9 +1,6 @@
 package perspective
 
-import (
-	"fmt"
-	"sort"
-)
+import "github.com/greenearth/ingest/internal/common"
 
 // TODO(greenearth-social/ingex#510): remove this gate once every posts index
 // in the retention window was created from a template declaring these fields —
@@ -50,23 +47,5 @@ var RequiredIndexFields = map[string]string{
 // period index is created from the current template, so a deploy that lands
 // mid-period starts scoring on its own at the boundary with no intervention.
 func IndexMappingReady(types map[string]string) (bool, string) {
-	var problems []string
-	for field, want := range RequiredIndexFields {
-		got, ok := types[field]
-		switch {
-		case !ok:
-			problems = append(problems, fmt.Sprintf("%s is not mapped", field))
-		case got != want:
-			problems = append(problems, fmt.Sprintf("%s is mapped as %s, want %s", field, got, want))
-		}
-	}
-	if len(problems) == 0 {
-		return true, ""
-	}
-	sort.Strings(problems)
-	reason := problems[0]
-	for _, p := range problems[1:] {
-		reason += "; " + p
-	}
-	return false, reason
+	return common.MappingSatisfies(types, RequiredIndexFields)
 }

@@ -439,6 +439,7 @@ func TestQualityDocFromHitCarriesPerspectiveFields(t *testing.T) {
 			CombinedPerspectiveScore:         &score,
 			PerspectiveScoredAt:              "2026-07-22T10:05:00Z",
 			CombinedPerspectiveScoreMetadata: metadata,
+			Language:                         "en",
 			// Present on the post, deliberately not copied: the corpus is
 			// lean, the api never reads the raw attributes, and training
 			// reads posts rather than this index.
@@ -464,6 +465,9 @@ func TestQualityDocFromHitCarriesPerspectiveFields(t *testing.T) {
 	}
 	if doc.CombinedPerspectiveScoreMetadata == nil || *doc.CombinedPerspectiveScoreMetadata != *metadata {
 		t.Errorf("metadata = %+v, want %+v", doc.CombinedPerspectiveScoreMetadata, metadata)
+	}
+	if doc.Language != "en" {
+		t.Errorf("language = %q, want en: without it the api ignores DiD's score", doc.Language)
 	}
 
 	encoded, err := json.Marshal(doc)

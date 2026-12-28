@@ -172,6 +172,15 @@ func clearEnvVars() {
 		"GE_PERSPECTIVE_TIMEOUT",
 		"GE_PERSPECTIVE_MAX_CONCURRENCY",
 		"GE_PERSPECTIVE_RETRY_MAX",
+		"GE_DID_API_KEY",
+		"GE_DID_HOST",
+		"GE_DID_MODEL",
+		"GE_DID_TPS",
+		"GE_DID_BURST",
+		"GE_DID_BATCH_SIZE",
+		"GE_DID_MAX_CONCURRENCY",
+		"GE_DID_TIMEOUT",
+		"GE_DID_RETRY_MAX",
 		"PORT",
 	}
 
@@ -333,5 +342,53 @@ func TestLoadConfig_PerspectiveFromEnv(t *testing.T) {
 	}
 	if config.PerspectiveRetryMax != 4 {
 		t.Errorf("Expected PerspectiveRetryMax from env to be 4, got %d", config.PerspectiveRetryMax)
+	}
+}
+
+func TestLoadConfig_DiDDefaults(t *testing.T) {
+	clearEnvVars()
+	defer clearEnvVars()
+
+	config := LoadConfig()
+
+	if config.DiDAPIKey != "" {
+		t.Errorf("DiDAPIKey = %q, want no default: megastream refuses to start without a real one", config.DiDAPIKey)
+	}
+	// The account's 200 texts/s are shared by prod ingest, stage ingest (10,
+	// scripts/deploy.sh), and the api with backfills (40). Raising one share
+	// means lowering another; see the DiD comment in config.go.
+	if got := config.DiDTPS + 10 + 40; got != 200 {
+		t.Errorf("the shares of DiD's limit add up to %d texts/s, want 200", got)
+	}
+	// A request can never be admitted if it is larger than the burst.
+	if config.DiDChunkSize > config.DiDBurst {
+		t.Errorf("batch size %d exceeds the burst %d", config.DiDChunkSize, config.DiDBurst)
+	}
+}
+
+func TestLoadConfig_DiDFromEnv(t *testing.T) {
+	clearEnvVars()
+	defer clearEnvVars()
+
+	setEnvForTest(t, "GE_DID_API_KEY", "key")
+	setEnvForTest(t, "GE_DID_HOST", "http://perspective-stub:8000")
+	setEnvForTest(t, "GE_DID_MODEL", "keepmesane-v2")
+	setEnvForTest(t, "GE_DID_TPS", "5")
+	setEnvForTest(t, "GE_DID_BURST", "64")
+	setEnvForTest(t, "GE_DID_BATCH_SIZE", "16")
+	setEnvForTest(t, "GE_DID_MAX_CONCURRENCY", "2")
+	setEnvForTest(t, "GE_DID_TIMEOUT", "3s")
+	setEnvForTest(t, "GE_DID_RETRY_MAX", "1")
+
+	config := LoadConfig()
+
+	if config.DiDAPIKey != "key" || config.DiDHost != "http://perspective-stub:8000" || config.DiDModel != "keepmesane-v2" {
+		t.Errorf("DiD endpoint settings = %q, %q, %q", config.DiDAPIKey, config.DiDHost, config.DiDModel)
+	}
+	if config.DiDTPS != 5 || config.DiDBurst != 64 || config.DiDChunkSize != 16 || config.DiDMaxConcurrency != 2 {
+		t.Errorf("DiD sizing = %d, %d, %d, %d", config.DiDTPS, config.DiDBurst, config.DiDChunkSize, config.DiDMaxConcurrency)
+	}
+	if config.DiDTimeout != 3*time.Second || config.DiDRetryMax != 1 {
+		t.Errorf("DiD timeout %v, retries %d", config.DiDTimeout, config.DiDRetryMax)
 	}
 }

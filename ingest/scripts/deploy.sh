@@ -483,6 +483,17 @@ deploy_megastream_service() {
     local perspective_qps="${GE_PERSPECTIVE_QPS:-$perspective_qps_default}"
     local perspective_on_quota="${GE_PERSPECTIVE_ON_QUOTA:-wait}"
 
+    # DiD scoring of posts at ingest (ingex#579). The account's 200 texts/s are
+    # shared by prod and stage ingest, the api and backfills; the split is in
+    # the DiD comment in internal/common/config.go. Stage samples a tenth of the
+    # stream, so its rate is low and the default burst carries its batches.
+    local did_api_key_secret="did-api-key-$GE_ENVIRONMENT"
+    local did_tps_default=150
+    if [ "$GE_ENVIRONMENT" = "stage" ]; then
+        did_tps_default=10
+    fi
+    local did_tps="${GE_DID_TPS:-$did_tps_default}"
+
     # GOMEMLIMIT makes the Go GC work harder as the heap nears the container
     # limit instead of letting it grow until Cloud Run OOM-kills the instance.
     # ~80% of the limit leaves headroom for memory GOMEMLIMIT can't see: the
@@ -491,8 +502,10 @@ deploy_megastream_service() {
     #
     # 2Gi since spool files grew 2-5x on 2026-11-30 (6k -> up to 32k rows,
     # ~4 KB/row) and 1Gi OOM-looped on the largest. The "Memory:" log lines
-    # show which share is growing.
-    local memory_mib=2048
+    # show which share is growing. Another 2Gi for the language detection models
+    # (internal/language): 800 MB in use, 1.8 GB while they load. This is the
+    # most Cloud Run allows with one CPU.
+    local memory_mib=4096
     local gomemlimit_mib=$((memory_mib * 8 / 10))
 
     # Set max-rewind based on environment
@@ -529,8 +542,9 @@ deploy_megastream_service() {
         --set-env-vars="GE_INFERENCE_BASE_URL=$inference_base_url" \
         --set-env-vars="GE_PERSPECTIVE_QPS=$perspective_qps" \
         --set-env-vars="GE_PERSPECTIVE_ON_QUOTA=$perspective_on_quota" \
+        --set-env-vars="GE_DID_TPS=$did_tps" \
         --set-env-vars="GOMEMLIMIT=${gomemlimit_mib}MiB" \
-        --set-secrets="GE_ELASTICSEARCH_API_KEY=$es_api_key_secret:latest,GE_AWS_S3_ACCESS_KEY=$aws_access_key_secret:latest,GE_AWS_S3_SECRET_KEY=$aws_secret_key_secret:latest,GE_INFERENCE_API_KEY=$inference_api_key_secret:latest,GE_PERSPECTIVE_API_KEY=$perspective_api_key_secret:latest" \
+        --set-secrets="GE_ELASTICSEARCH_API_KEY=$es_api_key_secret:latest,GE_AWS_S3_ACCESS_KEY=$aws_access_key_secret:latest,GE_AWS_S3_SECRET_KEY=$aws_secret_key_secret:latest,GE_INFERENCE_API_KEY=$inference_api_key_secret:latest,GE_PERSPECTIVE_API_KEY=$perspective_api_key_secret:latest,GE_DID_API_KEY=$did_api_key_secret:latest" \
         --labels="git-sha=$GIT_SHA" \
         --scaling="$GE_MEGASTREAM_INSTANCES" \
         --cpu=1 \

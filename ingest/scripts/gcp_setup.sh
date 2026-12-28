@@ -299,6 +299,21 @@ create_secrets() {
         log_warn "Create it from the api repo first, or megastream-ingest will start with scoring disabled."
     fi
 
+    # DiD API key (ingex#579), shared with the api and created by its
+    # gcp_setup.sh, for the same reason. The api names its secrets with the
+    # environment in full, so stage has a suffix too, unlike the ones above.
+    DID_SECRET_NAME="did-api-key-$GE_ENVIRONMENT"
+    if gcloud secrets describe "$DID_SECRET_NAME" > /dev/null 2>&1; then
+        gcloud secrets add-iam-policy-binding "$DID_SECRET_NAME" \
+            --member="serviceAccount:$SA_EMAIL" \
+            --role="roles/secretmanager.secretAccessor" \
+            --condition=None
+        log_info "Granted ingest access to $DID_SECRET_NAME"
+    else
+        log_warn "$DID_SECRET_NAME does not exist. Skipping DiD access grant."
+        log_warn "Create it from the api repo first: megastream-ingest cannot be deployed without it."
+    fi
+
     log_info "Note: Non-secret configuration (Elasticsearch URL, S3 bucket, S3 prefix) is now stored in the deployment scripts."
 }
 

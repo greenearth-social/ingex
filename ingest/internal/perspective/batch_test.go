@@ -19,7 +19,7 @@ func TestScoringBudgetLeavesTimeForTheWrite(t *testing.T) {
 	parent, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 
-	ctx, cancelBudget := withScoringBudget(parent)
+	ctx, cancelBudget := WithScoringBudget(parent)
 	defer cancelBudget()
 
 	deadline, ok := ctx.Deadline()
@@ -38,7 +38,7 @@ func TestScoringBudgetLeavesTimeForTheWrite(t *testing.T) {
 // The backfill is what repairs whatever ingest sheds, so it must not shed in
 // turn. It runs on a context with no deadline, and gets left alone.
 func TestScoringBudgetLeavesAnUnboundedContextAlone(t *testing.T) {
-	ctx, cancel := withScoringBudget(context.Background())
+	ctx, cancel := WithScoringBudget(context.Background())
 	defer cancel()
 
 	if _, ok := ctx.Deadline(); ok {

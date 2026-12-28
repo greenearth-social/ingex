@@ -22,6 +22,16 @@ const DefaultHost = "https://commentanalyzer.googleapis.com"
 
 const analyzePath = "/v1alpha1/comments:analyze"
 
+// When Perspective stops answering, for an outage or for good, the breaker
+// pauses calls after this many failed attempts in a row and probes again after
+// each cooldown. The count is per attempt, not per post, so that a hanging
+// service opens it within one batch: at 32 concurrent requests and a 2s
+// timeout, that is the first round of timeouts.
+const (
+	breakerThreshold = 20
+	breakerCooldown  = 30 * time.Second
+)
+
 // ClientConfig configures the Perspective API client.
 type ClientConfig struct {
 	Host           string        // base URL; empty means DefaultHost
@@ -38,6 +48,7 @@ type ClientConfig struct {
 type Client struct {
 	httpClient *http.Client
 	config     ClientConfig
+	breaker    *common.CircuitBreaker
 	logger     *common.IngestLogger
 }
 
@@ -52,8 +63,15 @@ func NewClient(config ClientConfig, logger *common.IngestLogger) *Client {
 	return &Client{
 		httpClient: common.NewHTTPClient(config.Timeout, config.MaxConnections),
 		config:     config,
+		breaker:    common.NewCircuitBreaker("perspective", breakerThreshold, breakerCooldown, logger),
 		logger:     logger,
 	}
+}
+
+// Unavailable reports whether calls are paused because the API has stopped
+// answering. Score returns common.ErrCircuitOpen while they are.
+func (c *Client) Unavailable() bool {
+	return c.breaker.IsOpen()
 }
 
 // ErrLanguageNotSupported means the API declined to score the text because its
@@ -138,7 +156,11 @@ func (c *Client) doWithRetries(ctx context.Context, body []byte, attributes []st
 			}
 		}
 
+		if !c.breaker.Allow() {
+			return nil, common.ErrCircuitOpen
+		}
 		scores, retryable, err := c.doOnce(ctx, body, attributes)
+		c.recordOutcome(ctx, err)
 		if err == nil {
 			return scores, nil
 		}
@@ -149,6 +171,20 @@ func (c *Client) doWithRetries(ctx context.Context, body []byte, attributes []st
 		c.logger.Debug("Perspective request attempt %d failed (retryable): %v", attempt+1, err)
 	}
 	return nil, fmt.Errorf("perspective request failed after %d attempts: %w", c.config.MaxRetries+1, lastErr)
+}
+
+// recordOutcome tells the breaker how one attempt went. Declining a language is
+// a normal answer, and a request cut off by our own deadline says nothing about
+// the API.
+func (c *Client) recordOutcome(ctx context.Context, err error) {
+	switch {
+	case err == nil, errors.Is(err, ErrLanguageNotSupported):
+		c.breaker.Success()
+	case ctx.Err() != nil:
+		c.breaker.Abandon()
+	default:
+		c.breaker.Failure(err)
+	}
 }
 
 // doOnce performs a single request for attributes. The second return value
@@ -163,6 +199,12 @@ func (c *Client) doOnce(ctx context.Context, body []byte, attributes []string) (
 
 	resp, err := c.httpClient.Do(req) //nolint:gosec // G704: Host comes from service configuration, not user input
 	if err != nil {
+		// The client's error quotes the URL, and so the API key, which must not
+		// reach the logs.
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
 		return nil, ctx.Err() == nil, fmt.Errorf("perspective request failed: %w", err)
 	}
 	defer func() {

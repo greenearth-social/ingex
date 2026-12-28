@@ -53,11 +53,14 @@ type ExtractPost struct {
 	// metadata distinct from an explicit data_complete=false result.
 	CombinedPerspectiveScoreMetadata *CombinedPerspectiveScoreMetadata `json:"combined_perspective_score_metadata,omitempty" parquet:"combined_perspective_score_metadata,optional"`
 
-	// Reserved for replacement-model results so extracts retain their labels
-	// and provenance when those results are present on post documents.
+	// The second scorer's results (DiD, ingex#579), with the model that
+	// produced them. Absent on posts indexed before it was added.
 	ConstructiveScores   map[string]float64 `json:"constructive_scores,omitempty" parquet:"constructive_scores,optional"`
 	ConstructiveModelID  string             `json:"constructive_model_id,omitempty" parquet:"constructive_model_id,optional"`
 	ConstructiveScoredAt string             `json:"constructive_scored_at,omitempty" parquet:"constructive_scored_at,optional"`
+
+	// ISO 639-1 code of RecordText's language, or "und". See PostDoc.
+	Language string `json:"language,omitempty" parquet:"language,optional"`
 }
 
 // HitToExtractPost converts an Elasticsearch Hit to an ExtractPost
@@ -81,6 +84,7 @@ func HitToExtractPost(hit Hit) ExtractPost {
 		ConstructiveScores:               hit.Source.ConstructiveScores,
 		ConstructiveModelID:              hit.Source.ConstructiveModelID,
 		ConstructiveScoredAt:             hit.Source.ConstructiveScoredAt,
+		Language:                         hit.Source.Language,
 	}
 
 	// Export only the families in ExportedEmbeddingFamilies; anything else a
