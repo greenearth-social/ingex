@@ -92,21 +92,25 @@ func CombinedScore(scores map[string]float64, modelID string) (*float64, *common
 	return &combined, &common.CombinedPerspectiveScoreMetadata{ModelID: modelID, DataComplete: true}
 }
 
-// SelectCombinedScores gives each doc that Perspective left without a combined
-// score one computed from DiD's attributes, if it has them.
+// SelectCombinedScores decides which scorer each doc's combined score comes
+// from. Perspective's is already in place when it gave one.
 //
-// Perspective is preferred while it lasts, so that scores stay comparable with
-// everything already indexed. The usual reason for falling back is a non-English
-// post, for which Perspective returns only four of the fifteen attributes. DiD
-// is much less reliable on those, so the score is stored for study but the api
-// ranks the post as if it had none, going by its language.
+// For English posts DiD's score replaces it, so that we see how DiD ranks before
+// Perspective shuts down on 2026-12-31. Perspective's stays only if DiD did not
+// answer.
+//
+// For other languages Perspective's is kept if it gave one. DiD is much less
+// reliable there, so the api ranks a post with DiD's score as if it had none,
+// going by its language, and replacing Perspective's would lose a usable score.
+// Usually there is nothing to keep, because Perspective returns only four of the
+// fifteen attributes for these posts. They get DiD's score, for study.
 //
 // Returns how many docs took DiD's score.
 func SelectCombinedScores(docs []common.PostDoc) int {
-	fallbacks := 0
+	taken := 0
 	for i := range docs {
 		doc := &docs[i]
-		if doc.CombinedPerspectiveScore != nil {
+		if doc.CombinedPerspectiveScore != nil && doc.Language != language.English {
 			continue
 		}
 		combined, metadata := CombinedScore(doc.ConstructiveScores, doc.ConstructiveModelID)
@@ -115,7 +119,7 @@ func SelectCombinedScores(docs []common.PostDoc) int {
 		}
 		doc.CombinedPerspectiveScore = combined
 		doc.CombinedPerspectiveScoreMetadata = metadata
-		fallbacks++
+		taken++
 	}
-	return fallbacks
+	return taken
 }

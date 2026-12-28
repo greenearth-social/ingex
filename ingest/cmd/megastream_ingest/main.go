@@ -847,8 +847,8 @@ func indexDocuments(ctx context.Context, msgs []common.MegaStreamMessage, esClie
 	enrich.Wait()
 
 	// Needs both scorers' results, so it cannot move into either of them.
-	if fallbacks := did.SelectCombinedScores(postsBatch); fallbacks > 0 {
-		logger.Metric("posts.combined_score.did_count", float64(fallbacks))
+	if fromDiD := did.SelectCombinedScores(postsBatch); fromDiD > 0 {
+		logger.Metric("posts.combined_score.did_count", float64(fromDiD))
 	}
 
 	var (

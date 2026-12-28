@@ -188,9 +188,12 @@ func TestSelectCombinedScores(t *testing.T) {
 	delete(incomplete, "threat")
 
 	docs := []common.PostDoc{
-		{AtURI: "full", CombinedPerspectiveScore: &kept, CombinedPerspectiveScoreMetadata: perspectiveMetadata,
+		{AtURI: "not English", Language: "fr", CombinedPerspectiveScore: &kept, CombinedPerspectiveScoreMetadata: perspectiveMetadata,
 			ConstructiveScores: fullScores(0.9), ConstructiveModelID: DefaultModel},
-		{AtURI: "partial", PerspectiveScores: map[string]float64{"toxicity": 0.1}, PerspectiveScoredAt: "2026-12-28T00:00:00Z",
+		{AtURI: "English without DiD", Language: "en", CombinedPerspectiveScore: &kept, CombinedPerspectiveScoreMetadata: perspectiveMetadata},
+		{AtURI: "English", Language: "en", CombinedPerspectiveScore: &kept, CombinedPerspectiveScoreMetadata: perspectiveMetadata,
+			ConstructiveScores: fullScores(0), ConstructiveModelID: DefaultModel},
+		{AtURI: "partial", Language: "de", PerspectiveScores: map[string]float64{"toxicity": 0.1}, PerspectiveScoredAt: "2026-12-28T00:00:00Z",
 			ConstructiveScores: fullScores(0), ConstructiveModelID: DefaultModel},
 		{AtURI: "neither"},
 		// A non-English post during a DiD outage: four attributes are not enough.
@@ -198,19 +201,23 @@ func TestSelectCombinedScores(t *testing.T) {
 			"toxicity": 0.1, "identity_attack": 0.1, "insult": 0.1, "threat": 0.1}},
 		{AtURI: "incomplete", ConstructiveScores: incomplete, ConstructiveModelID: DefaultModel},
 	}
-	if got := SelectCombinedScores(docs); got != 1 {
-		t.Errorf("%d posts took DiD's score, want 1", got)
+	if got := SelectCombinedScores(docs); got != 2 {
+		t.Errorf("%d posts took DiD's score, want 2", got)
 	}
 
-	if docs[0].CombinedPerspectiveScore != &kept || docs[0].CombinedPerspectiveScoreMetadata != perspectiveMetadata {
-		t.Error("Perspective's combined score was replaced")
+	for _, doc := range docs[:2] {
+		if doc.CombinedPerspectiveScore != &kept || doc.CombinedPerspectiveScoreMetadata != perspectiveMetadata {
+			t.Errorf("%s: Perspective's combined score was replaced", doc.AtURI)
+		}
 	}
 	want := common.CombinedPerspectiveScoreMetadata{ModelID: DefaultModel, DataComplete: true}
-	if got := docs[1]; got.CombinedPerspectiveScore == nil || math.Abs(*got.CombinedPerspectiveScore-0.5) > 1e-9 ||
-		got.CombinedPerspectiveScoreMetadata == nil || *got.CombinedPerspectiveScoreMetadata != want {
-		t.Errorf("a partly scored post did not fall back to DiD: %+v", got)
+	for _, doc := range docs[2:4] {
+		if doc.CombinedPerspectiveScore == nil || math.Abs(*doc.CombinedPerspectiveScore-0.5) > 1e-9 ||
+			doc.CombinedPerspectiveScoreMetadata == nil || *doc.CombinedPerspectiveScoreMetadata != want {
+			t.Errorf("%s: did not take DiD's score: %+v", doc.AtURI, doc)
+		}
 	}
-	for _, doc := range docs[2:] {
+	for _, doc := range docs[4:] {
 		if doc.CombinedPerspectiveScore != nil || doc.CombinedPerspectiveScoreMetadata != nil {
 			t.Errorf("%s gained a combined score", doc.AtURI)
 		}

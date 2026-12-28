@@ -18,6 +18,9 @@ import (
 // no words at all, or too few to be sure.
 const Undetermined = "und"
 
+// English is the only language DiD's scores are trusted in for ranking.
+const English = "en"
+
 // notProse matches links (with or without a scheme), mentions and hashtags.
 // They say nothing about the author's language, and their words are usually
 // English: before this, half of all posts that were only a link came out as

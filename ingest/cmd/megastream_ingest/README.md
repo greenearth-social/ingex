@@ -124,8 +124,10 @@ Google's Perspective API and the result is stored on the posts index as
 (the weighted PRC score in `[0, 1]`), and `perspective_scored_at`.
 
 DiD scores every post as well (next section), and the two sets of raw scores are
-stored side by side. `combined_perspective_score` is computed from one of them:
-Perspective's if it scored all 15 attributes, otherwise DiD's.
+stored side by side. `combined_perspective_score` is computed from one of them.
+For English posts that is DiD's, or Perspective's if DiD did not answer. For
+other languages it is Perspective's if it scored all 15 attributes, otherwise
+DiD's.
 `combined_perspective_score_metadata` says which, in `model_id` (`perspective` or
 a DiD version such as `keepmesane-v1`), with `data_complete: true` because a
 combined score is only ever computed from all 15. A combined score without
@@ -140,7 +142,7 @@ Each scorer's timestamp describes only its own outcome:
 
 | fields | meaning |
 |---|---|
-| `perspective_scored_at`, `perspective_scores` with 15 keys | Perspective scored it, and supplied the combined score |
+| `perspective_scored_at`, `perspective_scores` with 15 keys | Perspective scored it. Supplies the combined score unless the post is English and DiD scored it too |
 | `perspective_scored_at`, `perspective_scores` with 4 keys | not English: Perspective scored only the multilingual attributes (below) |
 | `perspective_scored_at` only | Perspective cannot score it: no text, or a language no attribute supports (Thai, Turkish) |
 | no `perspective_scored_at` | no answer from Perspective. `backfill_perspective` retries it |
@@ -371,7 +373,7 @@ go run ./cmd/backfill_did --since 2027-01-14T09:00:00Z --until 2027-01-14T11:30:
 
 It takes 20 texts/s of the shared limit (`--tps`), so a full day of posts takes
 about a day, stops if DiD stops answering, and can be re-run. It records each
-post's `language` too, and keeps combined scores that Perspective supplied.
+post's `language` too, and leaves any combined score the post already has.
 
 **Language.** DiD tracks Perspective closely in English, but much less so in
 other languages: on a stage sample the two correlated at 0.99 on toxicity for
