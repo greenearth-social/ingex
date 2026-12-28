@@ -272,7 +272,7 @@ func TestFetchUnscoredPostsSelectsOnMissingStamp(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	posts, cursor, err := FetchUnscoredPosts(t.Context(), client, NewLogger(false), "posts_recent", "2026-07-01T00:00:00Z", PostScanCursor{}, 10)
+	posts, cursor, err := FetchUnscoredPosts(t.Context(), client, NewLogger(false), perspectiveScan("2026-07-01T00:00:00Z"), PostScanCursor{}, 10)
 	if err != nil {
 		t.Fatalf("FetchUnscoredPosts: %v", err)
 	}
@@ -280,7 +280,7 @@ func TestFetchUnscoredPostsSelectsOnMissingStamp(t *testing.T) {
 	if !strings.Contains(searchBody, `"must_not"`) || !strings.Contains(searchBody, `"perspective_scored_at"`) {
 		t.Errorf("query does not exclude already-attempted posts: %s", searchBody)
 	}
-	if strings.Contains(searchBody, "combined_perspective_score") {
+	if strings.Contains(searchBody, `"field":"combined_perspective_score"`) {
 		t.Errorf("query selects on the score rather than the stamp: %s", searchBody)
 	}
 	if strings.Contains(searchBody, `"search_after"`) {
@@ -318,7 +318,7 @@ func TestFetchUnscoredPostsPagesWithSearchAfter(t *testing.T) {
 		IndexedAt: "2026-08-01T00:00:01Z",
 		AtURI:     "at://did:plc:a/app.bsky.feed.post/1",
 	}
-	if _, _, err := FetchUnscoredPosts(t.Context(), client, NewLogger(false), "posts_recent", "", after, 10); err != nil {
+	if _, _, err := FetchUnscoredPosts(t.Context(), client, NewLogger(false), perspectiveScan(""), after, 10); err != nil {
 		t.Fatalf("FetchUnscoredPosts: %v", err)
 	}
 	if !strings.Contains(searchBody, `"search_after":["2026-08-01T00:00:00Z","2026-08-01T00:00:01Z","at://did:plc:a/app.bsky.feed.post/1"]`) {
@@ -337,7 +337,7 @@ func TestFetchUnscoredPostsCountsUnusableHits(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	posts, cursor, err := FetchUnscoredPosts(t.Context(), client, NewLogger(false), "posts_recent", "", PostScanCursor{}, 10)
+	posts, cursor, err := FetchUnscoredPosts(t.Context(), client, NewLogger(false), perspectiveScan(""), PostScanCursor{}, 10)
 	if err != nil {
 		t.Fatalf("FetchUnscoredPosts: %v", err)
 	}
@@ -350,5 +350,43 @@ func TestFetchUnscoredPostsCountsUnusableHits(t *testing.T) {
 	// The cursor advances past the unusable hit too, or the next page repeats it.
 	if cursor.CreatedAt != "2026-08-01T00:00:02Z" {
 		t.Errorf("cursor did not advance to the last hit: %+v", cursor)
+	}
+}
+
+func perspectiveScan(since string) UnscoredQuery {
+	return UnscoredQuery{
+		Index: "posts_recent", StampField: "perspective_scored_at", TimeField: "created_at", Since: since,
+	}
+}
+
+func TestFetchUnscoredPostsBoundsTheChosenTimeField(t *testing.T) {
+	var searchBody string
+	client, srv := newMockESClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		searchBody = readAll(t, r)
+		esOK(w, `{"hits":{"hits":[
+			{"_index":"posts-1","_source":{"at_uri":"at://a/1","combined_perspective_score":0,"created_at":"2026-12-28T00:00:00Z","indexed_at":"2026-12-28T00:00:01Z"}},
+			{"_index":"posts-1","_source":{"at_uri":"at://a/2","created_at":"2026-12-28T00:00:00Z","indexed_at":"2026-12-28T00:00:01Z"}}
+		]}}`)
+	}))
+	defer srv.Close()
+
+	posts, _, err := FetchUnscoredPosts(t.Context(), client, NewLogger(false), UnscoredQuery{
+		Index: "posts_recent", StampField: "constructive_scored_at", TimeField: "indexed_at",
+		Since: "2026-12-28T00:00:00Z", Until: "2026-12-28T06:00:00Z",
+	}, PostScanCursor{}, 10)
+	if err != nil {
+		t.Fatalf("FetchUnscoredPosts: %v", err)
+	}
+	for _, want := range []string{
+		`{"range":{"indexed_at":{"gte":"2026-12-28T00:00:00Z","lt":"2026-12-28T06:00:00Z"}}}`,
+		`{"exists":{"field":"constructive_scored_at"}}`,
+	} {
+		if !strings.Contains(searchBody, want) {
+			t.Errorf("query is missing %s: %s", want, searchBody)
+		}
+	}
+	// Zero is a real score, the most toxic one, so it must not read as absent.
+	if !posts[0].HasCombinedScore || posts[1].HasCombinedScore {
+		t.Errorf("HasCombinedScore = %v, %v; want true, false", posts[0].HasCombinedScore, posts[1].HasCombinedScore)
 	}
 }
