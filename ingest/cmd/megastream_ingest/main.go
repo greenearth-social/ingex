@@ -20,6 +20,7 @@ import (
 	"github.com/greenearth/ingest/internal/common"
 	"github.com/greenearth/ingest/internal/did"
 	"github.com/greenearth/ingest/internal/inference"
+	"github.com/greenearth/ingest/internal/language"
 	"github.com/greenearth/ingest/internal/megastream_ingest"
 	"github.com/greenearth/ingest/internal/perspective"
 )
@@ -296,6 +297,9 @@ func runIngestion(ctx context.Context, config *common.Config, logger *common.Ing
 				MaxConcurrency: config.DiDMaxConcurrency,
 			}, logger)
 		logger.Info("DiD scoring enabled (%d texts/s of the account's limit)", config.DiDTPS)
+
+		// Now rather than during the first batch, whose deadline is running.
+		language.Preload()
 	}
 
 	// Ensure period-based indices exist and are the write target for posts and

@@ -224,6 +224,10 @@ func TestPostIndexTemplatesSupportConstructiveScoreProvenance(t *testing.T) {
 			if !reflect.DeepEqual(properties["combined_perspective_score_metadata"], wantMetadata) {
 				t.Errorf("combined_perspective_score_metadata = %v, want %v", properties["combined_perspective_score_metadata"], wantMetadata)
 			}
+			wantLanguage := map[string]any{"type": "keyword", "index": true}
+			if !reflect.DeepEqual(properties["language"], wantLanguage) {
+				t.Errorf("language = %v, want %v", properties["language"], wantLanguage)
+			}
 
 			if name == "posts-quality-ilm-index-template.yaml" {
 				for _, field := range []string{"perspective_scores", "constructive_scores", "constructive_model_id", "constructive_scored_at"} {

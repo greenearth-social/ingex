@@ -180,6 +180,10 @@ data:
               "format": "iso8601",
               "index": true
             },
+            "language": {
+              "type": "keyword",
+              "index": true
+            },
             "video_transcript": {
               "type": "text",
               "index": false
