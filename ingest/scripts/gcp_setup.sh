@@ -300,8 +300,9 @@ create_secrets() {
     fi
 
     # DiD API key (ingex#579), shared with the api and created by its
-    # gcp_setup.sh, for the same reason.
-    DID_SECRET_NAME="did-api-key${SECRET_SUFFIX}"
+    # gcp_setup.sh, for the same reason. The api names its secrets with the
+    # environment in full, so stage has a suffix too, unlike the ones above.
+    DID_SECRET_NAME="did-api-key-$GE_ENVIRONMENT"
     if gcloud secrets describe "$DID_SECRET_NAME" > /dev/null 2>&1; then
         gcloud secrets add-iam-policy-binding "$DID_SECRET_NAME" \
             --member="serviceAccount:$SA_EMAIL" \
