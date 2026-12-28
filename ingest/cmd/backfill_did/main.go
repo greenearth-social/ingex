@@ -11,8 +11,7 @@
 // posts.did.failed_count show when a run is owed, and did.circuit.open_gauge
 // shows the outage itself.
 //
-// Safe to re-run and to interrupt: scored posts drop out of the next scan. Do
-// not run it at the same time as backfill_perspective.
+// Safe to re-run and to interrupt: scored posts drop out of the next scan.
 //
 // It writes to the posts indices only. The quality corpus holds its own copy of
 // the combined score, made when a post is promoted, so run

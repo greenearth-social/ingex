@@ -92,30 +92,26 @@ func CombinedScore(scores map[string]float64, modelID string) (*float64, *common
 	return &combined, &common.CombinedPerspectiveScoreMetadata{ModelID: modelID, DataComplete: true}
 }
 
-// SelectCombinedScores gives each doc that Perspective left without a combined
-// score one computed from DiD's attributes, if it has them.
+// SelectCombinedScores gives each doc a combined score computed from DiD's
+// attributes, or none if DiD did not score it.
 //
-// Perspective is preferred while it lasts, so that scores stay comparable with
-// everything already indexed. The usual reason for falling back is a non-English
-// post, for which Perspective returns only four of the fifteen attributes. DiD
-// is much less reliable on those, so the score is stored for study but the api
-// ranks the post as if it had none, going by its language.
+// Perspective's combined score is discarded, even where DiD has nothing to
+// replace it with. Perspective shuts down on 2026-12-31, and this makes ranking
+// behave now as it will then. Its raw scores are kept, for comparison.
 //
-// Returns how many docs took DiD's score.
+// DiD is much less reliable outside English. Those posts get a combined score
+// for study, but the api ranks them as if they had none, going by their
+// language.
+//
+// Returns how many docs have a combined score.
 func SelectCombinedScores(docs []common.PostDoc) int {
-	fallbacks := 0
+	combined := 0
 	for i := range docs {
 		doc := &docs[i]
+		doc.CombinedPerspectiveScore, doc.CombinedPerspectiveScoreMetadata = CombinedScore(doc.ConstructiveScores, doc.ConstructiveModelID)
 		if doc.CombinedPerspectiveScore != nil {
-			continue
+			combined++
 		}
-		combined, metadata := CombinedScore(doc.ConstructiveScores, doc.ConstructiveModelID)
-		if combined == nil {
-			continue
-		}
-		doc.CombinedPerspectiveScore = combined
-		doc.CombinedPerspectiveScoreMetadata = metadata
-		fallbacks++
 	}
-	return fallbacks
+	return combined
 }

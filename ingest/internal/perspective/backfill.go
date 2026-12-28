@@ -119,13 +119,12 @@ func backfillPage(
 	for _, result := range scorer.Score(ctx, inputs) {
 		switch result.Outcome {
 		case OutcomeScored:
-			combined := result.Combined
+			// Raw scores only: the combined score comes from DiD.
 			updates = append(updates, common.PerspectiveUpdate{
-				Index:         indexByURI[result.AtURI],
-				AtURI:         result.AtURI,
-				Scores:        result.Scores,
-				CombinedScore: &combined,
-				ScoredAt:      scoredAt,
+				Index:    indexByURI[result.AtURI],
+				AtURI:    result.AtURI,
+				Scores:   result.Scores,
+				ScoredAt: scoredAt,
 			})
 			stats.Scored++
 		case OutcomePartiallyScored:

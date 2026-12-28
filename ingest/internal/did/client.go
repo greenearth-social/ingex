@@ -1,7 +1,7 @@
 // Package did scores post text with Dignity in Difference's keepmesane model,
 // which reproduces the Perspective attributes our combined score is built
 // from. It runs alongside internal/perspective during ingestion, and supplies
-// the combined score for any post Perspective could not fully score.
+// every combined score.
 //
 // Laid out like internal/inference — client, batch, docs — because the service
 // is the same shape: many texts per request. It fails open in the same way.

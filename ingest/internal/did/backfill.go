@@ -41,8 +41,7 @@ type BackfillStats struct {
 // constructive_scored_at, and writes are partial updates keyed by at_uri.
 //
 // A post gets a combined score only if it has none. One that is there came from
-// Perspective, which takes priority. The check is made when the post is scanned,
-// so do not run this at the same time as cmd/backfill_perspective.
+// Perspective, before DiD supplied them all.
 //
 // Stops with an error if DiD stops answering or keeps refusing for quota:
 // carrying on would page through the window scoring nothing.
