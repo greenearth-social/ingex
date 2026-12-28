@@ -367,8 +367,8 @@ the posts were indexed. Start with `--dry-run --max-posts 100`, and run
 go run ./cmd/backfill_did --since 2027-01-14T09:00:00Z --until 2027-01-14T11:30:00Z
 ```
 
-It takes 10 texts/s of the shared limit (`--tps`), so a full day of posts takes
-about two days, stops if DiD stops answering, and can be re-run. It keeps
+It takes 20 texts/s of the shared limit (`--tps`), so a full day of posts takes
+about a day, stops if DiD stops answering, and can be re-run. It keeps
 combined scores that Perspective supplied.
 
 - `GE_DID_API_KEY` - API key (GSM secret `did-api-key-{env}`). Required, except with `--no-did` or `--dry-run`

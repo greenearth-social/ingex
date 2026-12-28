@@ -37,7 +37,7 @@ import (
 func main() {
 	since := flag.String("since", "", "Score posts indexed at or after this RFC 3339 time (required)")
 	until := flag.String("until", "", "Score posts indexed before this RFC 3339 time (default: no upper bound)")
-	tps := flag.Int("tps", 10, "Texts per second, out of the limit shared with live ingest and the api")
+	tps := flag.Int("tps", 20, "Texts per second, out of the limit shared with live ingest and the api")
 	maxPosts := flag.Int("max-posts", 0, "Stop after scanning this many posts (0 = no limit)")
 	dryRun := flag.Bool("dry-run", false, "Scan and score without writing any documents")
 	sourceIndex := flag.String("source-index", "posts_recent", "Index to scan for unscored posts")
