@@ -24,7 +24,8 @@ func AttachPostTowerEmbeddings(ctx context.Context, b *BatchEmbedder, docs []com
 
 	inputs := make([]PostEmbeddingInput, 0, len(docs))
 	eligible := make([]int, 0, len(docs))
-	for i, doc := range docs {
+	for i := range docs {
+		doc := &docs[i] // not a copy, which would read fields the scorers are writing
 		contentEmbedding, ok := doc.Embeddings[contentEmbeddingKey]
 		if !ok {
 			skipped++
