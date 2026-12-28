@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
+	"strings"
 
 	"github.com/elastic/go-elasticsearch/v9"
 )
@@ -70,4 +72,21 @@ func FieldMappingTypes(
 		}
 	}
 	return types, nil
+}
+
+// MappingSatisfies reports whether an index whose mapped field types are types
+// maps every field in required with the type given there, and if not, why.
+func MappingSatisfies(types, required map[string]string) (bool, string) {
+	var problems []string
+	for field, want := range required {
+		got, ok := types[field]
+		switch {
+		case !ok:
+			problems = append(problems, fmt.Sprintf("%s is not mapped", field))
+		case got != want:
+			problems = append(problems, fmt.Sprintf("%s is mapped as %s, want %s", field, got, want))
+		}
+	}
+	sort.Strings(problems)
+	return len(problems) == 0, strings.Join(problems, "; ")
 }

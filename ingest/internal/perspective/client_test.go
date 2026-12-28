@@ -270,3 +270,19 @@ func TestNewClientDefaultsToGoogleHost(t *testing.T) {
 		t.Errorf("host = %q, want %q", client.config.Host, DefaultHost)
 	}
 }
+
+// The key travels in the URL, which net/http quotes in its errors. Those errors
+// are logged when the breaker opens.
+func TestConnectionErrorsDoNotRevealTheAPIKey(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	server.Close()
+
+	client := NewClient(ClientConfig{Host: server.URL, APIKey: "s3cret", Timeout: time.Second}, common.NewLogger(false))
+	_, err := client.Score(t.Context(), "text")
+	if err == nil {
+		t.Fatal("expected an error from a closed server")
+	}
+	if strings.Contains(err.Error(), "s3cret") {
+		t.Errorf("error reveals the API key: %v", err)
+	}
+}

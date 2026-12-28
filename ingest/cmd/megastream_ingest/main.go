@@ -18,6 +18,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/elastic/go-elasticsearch/v9"
 	"github.com/greenearth/ingest/internal/common"
+	"github.com/greenearth/ingest/internal/did"
 	"github.com/greenearth/ingest/internal/inference"
 	"github.com/greenearth/ingest/internal/megastream_ingest"
 	"github.com/greenearth/ingest/internal/perspective"
@@ -34,6 +35,7 @@ func main() {
 	maxRewindMinutes := flag.Int("max-rewind", 0, "Maximum number of minutes to rewind cursor on startup (0 = unlimited)")
 	debug := flag.Bool("debug", false, "Enable debug logging")
 	noPerspective := flag.Bool("no-perspective", false, "Skip Perspective API scoring of posts")
+	noDiD := flag.Bool("no-did", false, "Skip Dignity in Difference (DiD) scoring of posts")
 	flag.Parse()
 
 	// Load configuration
@@ -95,7 +97,7 @@ func main() {
 	}()
 
 	logger.Info("Starting SQLite ingestion (source: %s, mode: %s)", *source, *mode)
-	if err := runIngestion(ctx, config, logger, healthServer, *source, *mode, *dryRun, *skipTLSVerify, *noRewind, *startupWithLastFile, *maxRewindMinutes); err != nil {
+	if err := runIngestion(ctx, config, logger, healthServer, *source, *mode, *dryRun, *skipTLSVerify, *noRewind, *startupWithLastFile, *noDiD, *maxRewindMinutes); err != nil {
 		logger.Error("%v", err)
 		os.Exit(1)
 	}
@@ -104,7 +106,7 @@ func main() {
 // checkForNewerInstance checks if another instance has started after us
 // Returns true if a newer instance is detected
 
-func runIngestion(ctx context.Context, config *common.Config, logger *common.IngestLogger, healthServer *common.HealthServer, source, mode string, dryRun, skipTLSVerify, noRewind, startupWithLastFile bool, maxRewindMinutes int) error {
+func runIngestion(ctx context.Context, config *common.Config, logger *common.IngestLogger, healthServer *common.HealthServer, source, mode string, dryRun, skipTLSVerify, noRewind, startupWithLastFile, noDiD bool, maxRewindMinutes int) error {
 	// Validate source parameter
 	if source != "local" && source != "s3" {
 		return fmt.Errorf("invalid source: %s (must be 'local' or 's3')", source)
@@ -266,6 +268,36 @@ func runIngestion(ctx context.Context, config *common.Config, logger *common.Ing
 		logger.Info("Perspective scoring disabled (GE_PERSPECTIVE_API_KEY is not set)")
 	}
 
+	// DiD scoring (ingex#579). A missing key is an error, not a switch: DiD is
+	// the only scorer left once Perspective shuts down, and running without it
+	// by accident would show up only as posts quietly losing their scores.
+	var didScorer *did.BatchScorer
+	switch {
+	case dryRun:
+		logger.Info("DiD scoring disabled (dry-run)")
+	case noDiD:
+		logger.Info("DiD scoring disabled (--no-did)")
+	case config.DiDAPIKey == "":
+		return fmt.Errorf("GE_DID_API_KEY is required (use --no-did to run without DiD scoring)")
+	default:
+		didScorer = did.NewBatchScorer(
+			did.NewClient(did.ClientConfig{
+				Host:           config.DiDHost,
+				APIKey:         config.DiDAPIKey,
+				Model:          config.DiDModel,
+				Timeout:        config.DiDTimeout,
+				MaxRetries:     config.DiDRetryMax,
+				MaxConnections: config.DiDMaxConcurrency,
+			}, logger),
+			did.BatchConfig{
+				TextsPerSecond: config.DiDTPS,
+				Burst:          config.DiDBurst,
+				ChunkSize:      config.DiDChunkSize,
+				MaxConcurrency: config.DiDMaxConcurrency,
+			}, logger)
+		logger.Info("DiD scoring enabled (%d texts/s of the account's limit)", config.DiDTPS)
+	}
+
 	// Ensure period-based indices exist and are the write target for posts and
 	// post_tombstones. Runs at startup and every minute so that period rollovers
 	// are detected promptly without waiting for the next batch flush.
@@ -282,8 +314,13 @@ func runIngestion(ctx context.Context, config *common.Config, logger *common.Ing
 			// Re-checked on every tick, after EnsureIndex has created the
 			// current period index, so the gate opens on its own at the
 			// boundary when a fresh index picks up the template.
-			refreshPerspectiveGate(indexCtx, esClient, scorer,
-				common.CurrentIndexName("posts", config.IndexPeriod), logger)
+			postsIndex := common.CurrentIndexName("posts", config.IndexPeriod)
+			if scorer != nil {
+				refreshScoringGate(indexCtx, esClient, scorer, perspectiveGate, postsIndex, logger)
+			}
+			if didScorer != nil {
+				refreshScoringGate(indexCtx, esClient, didScorer, didGate, postsIndex, logger)
+			}
 			return nil
 		}
 
@@ -394,7 +431,7 @@ func runIngestion(ctx context.Context, config *common.Config, logger *common.Ing
 				// Flush post creation batch
 				if len(msgs) > 0 {
 					batchCtx, cancelBatchCtx := context.WithTimeout(context.Background(), 30*time.Second)
-					count := indexDocuments(batchCtx, msgs, esClient, embedder, scorer, dryRun, logger, "account deletion flush")
+					count := indexDocuments(batchCtx, msgs, esClient, embedder, scorer, didScorer, dryRun, logger, "account deletion flush")
 					processedCount += count
 					// Check if a newer instance has started (every 1000 docs to avoid excessive GCS reads)
 					if processedCount%1000 == 0 {
@@ -525,7 +562,7 @@ func runIngestion(ctx context.Context, config *common.Config, logger *common.Ing
 					// fresh backing array so appends don't race with the goroutine.
 					batchMsgs := msgs
 					msgs = make([]common.MegaStreamMessage, 0, batchSize)
-					pendingFlush = dispatchIndexPosts(batchMsgs, esClient, embedder, scorer, dryRun, logger)
+					pendingFlush = dispatchIndexPosts(batchMsgs, esClient, embedder, scorer, didScorer, dryRun, logger)
 
 					// Flush inferences and hashtags synchronously — they are fast
 					// (no inference service call) and should stay ordered with posts.
@@ -575,7 +612,7 @@ cleanup:
 
 	// Index remaining documents in batch
 	if len(msgs) > 0 {
-		count := indexDocuments(cleanupCtx, msgs, esClient, embedder, scorer, dryRun, logger, "cleanup")
+		count := indexDocuments(cleanupCtx, msgs, esClient, embedder, scorer, didScorer, dryRun, logger, "cleanup")
 		processedCount += count
 		if dryRun {
 			logger.Debug("Dry-run: Would index final batch: %d documents", count)
@@ -627,7 +664,36 @@ cleanup:
 	return nil
 }
 
-// refreshPerspectiveGate opens or closes the scorer's mapping gate for index.
+// scoringGate is what differs between the scorers' index-mapping gates.
+type scoringGate struct {
+	name     string // for log lines
+	metric   string // 1 while the gate is open
+	required map[string]string
+	backfill string // the command that recovers posts left unscored
+}
+
+var (
+	perspectiveGate = scoringGate{
+		name:     "Perspective",
+		metric:   "perspective.index_gate.ready",
+		required: perspective.RequiredIndexFields,
+		backfill: "cmd/backfill_perspective",
+	}
+	didGate = scoringGate{
+		name:     "DiD",
+		metric:   "did.index_gate.ready_gauge",
+		required: did.RequiredIndexFields,
+		backfill: "cmd/backfill_did",
+	}
+)
+
+// gatedScorer is the part of a batch scorer its mapping gate needs.
+type gatedScorer interface {
+	IndexReady() bool
+	SetIndexReady(ready bool)
+}
+
+// refreshScoringGate opens or closes a scorer's mapping gate for index.
 //
 // TODO(greenearth-social/ingex#510): delete this along with the rest of the
 // gate once no posts index in the retention window predates the template.
@@ -640,30 +706,27 @@ cleanup:
 // A failed check leaves the gate where it was. A transient Elasticsearch error
 // should not stop scoring that is already running, nor start scoring whose
 // safety has not been established.
-func refreshPerspectiveGate(
+func refreshScoringGate(
 	ctx context.Context,
 	esClient *elasticsearch.Client,
-	scorer *perspective.BatchScorer,
+	scorer gatedScorer,
+	gate scoringGate,
 	index string,
 	logger *common.IngestLogger,
 ) {
-	if scorer == nil {
-		return
-	}
-
-	fields := make([]string, 0, len(perspective.RequiredIndexFields))
-	for field := range perspective.RequiredIndexFields {
+	fields := make([]string, 0, len(gate.required))
+	for field := range gate.required {
 		fields = append(fields, field)
 	}
 
 	types, err := common.FieldMappingTypes(ctx, esClient, index, fields)
 	if err != nil {
-		logger.Error("Perspective mapping check on %s failed, leaving scoring %s: %v",
-			index, gateState(scorer.IndexReady()), err)
+		logger.Error("%s mapping check on %s failed, leaving scoring %s: %v",
+			gate.name, index, gateState(scorer.IndexReady()), err)
 		return
 	}
 
-	ready, reason := perspective.IndexMappingReady(types)
+	ready, reason := common.MappingSatisfies(types, gate.required)
 	was := scorer.IndexReady()
 	scorer.SetIndexReady(ready)
 
@@ -674,22 +737,22 @@ func refreshPerspectiveGate(
 	if ready {
 		gauge = 1.0
 	}
-	logger.Metric("perspective.index_gate.ready", gauge)
+	logger.Metric(gate.metric, gauge)
 
 	if ready == was {
 		return
 	}
 	if ready {
-		logger.Info("Perspective scoring enabled for %s: the index maps the score fields", index)
+		logger.Info("%s scoring enabled for %s: the index maps the score fields", gate.name, index)
 		return
 	}
 	// Info, not Error: for a deploy that lands mid-period this is the expected
-	// state and it clears itself at the boundary. perspective.index_gate.ready
-	// staying 0 past that is the real signal.
-	logger.Info("Perspective scoring suspended: %s does not map the score fields (%s). "+
-		"Posts are indexed unscored and the api scores them live; deploy the posts "+
-		"index template, and this clears when the next period index is created. "+
-		"Recover the gap with cmd/backfill_perspective.", index, reason)
+	// state and it clears itself at the boundary. The metric staying 0 past
+	// that is the real signal.
+	logger.Info("%s scoring suspended: %s does not map the score fields (%s). "+
+		"Posts are indexed without its scores; deploy the posts index template, "+
+		"and this clears when the next period index is created. Recover the gap with %s.",
+		gate.name, index, reason, gate.backfill)
 }
 
 func gateState(open bool) string {
@@ -715,7 +778,7 @@ func drainPendingFlush(pending *pendingPostFlush) (int, common.MegaStreamMessage
 	return r.count, r.lastMsg
 }
 
-func dispatchIndexPosts(msgs []common.MegaStreamMessage, esClient *elasticsearch.Client, embedder *inference.BatchEmbedder, scorer *perspective.BatchScorer, dryRun bool, logger *common.IngestLogger) *pendingPostFlush {
+func dispatchIndexPosts(msgs []common.MegaStreamMessage, esClient *elasticsearch.Client, embedder *inference.BatchEmbedder, scorer *perspective.BatchScorer, didScorer *did.BatchScorer, dryRun bool, logger *common.IngestLogger) *pendingPostFlush {
 	batchCtx, cancelBatchCtx := context.WithTimeout(context.Background(), 30*time.Second) //nolint:gosec // G118: cancelBatchCtx is stored in pendingPostFlush.cancelCtx and called by drainPendingFlush
 	ch := make(chan postFlushResult, 1)
 	var lastMsg common.MegaStreamMessage
@@ -723,7 +786,7 @@ func dispatchIndexPosts(msgs []common.MegaStreamMessage, esClient *elasticsearch
 		lastMsg = msgs[len(msgs)-1]
 	}
 	go func() {
-		count := indexDocuments(batchCtx, msgs, esClient, embedder, scorer, dryRun, logger, "async batch")
+		count := indexDocuments(batchCtx, msgs, esClient, embedder, scorer, didScorer, dryRun, logger, "async batch")
 		ch <- postFlushResult{count: count, lastMsg: lastMsg}
 	}()
 	return &pendingPostFlush{ch: ch, cancelCtx: cancelBatchCtx}
@@ -731,10 +794,10 @@ func dispatchIndexPosts(msgs []common.MegaStreamMessage, esClient *elasticsearch
 
 // indexDocuments creates Elasticsearch documents from messages and indexes them
 // concurrently — posts and replies are routed to their respective indices in parallel goroutines.
-// Post-tower embeddings and Perspective scores are attached to posts before indexing.
+// Post-tower embeddings, Perspective scores and DiD scores are attached to posts before indexing.
 // Like counts start at 0 and are incremented by jetstream when likes arrive.
 // Returns the number of documents successfully indexed.
-func indexDocuments(ctx context.Context, msgs []common.MegaStreamMessage, esClient *elasticsearch.Client, embedder *inference.BatchEmbedder, scorer *perspective.BatchScorer, dryRun bool, logger *common.IngestLogger, batchContext string) int {
+func indexDocuments(ctx context.Context, msgs []common.MegaStreamMessage, esClient *elasticsearch.Client, embedder *inference.BatchEmbedder, scorer *perspective.BatchScorer, didScorer *did.BatchScorer, dryRun bool, logger *common.IngestLogger, batchContext string) int {
 	if len(msgs) == 0 {
 		return 0
 	}
@@ -750,12 +813,12 @@ func indexDocuments(ctx context.Context, msgs []common.MegaStreamMessage, esClie
 		}
 	}
 
-	// The two enrichments hit different services and share no state, so
-	// running them concurrently costs the batch max(inference, perspective)
-	// rather than their sum. Both write disjoint fields of the same PostDoc
-	// slice, which is safe: neither resizes it or touches the other's fields.
+	// The enrichments hit different services and share no state, so running
+	// them concurrently costs the batch the slowest one rather than their sum.
+	// They write disjoint fields of the same PostDoc slice, which is safe: none
+	// resizes it or touches another's fields.
 	var enrich sync.WaitGroup
-	enrich.Add(2)
+	enrich.Add(3)
 	go func() {
 		defer enrich.Done()
 		inference.AttachPostTowerEmbeddings(ctx, embedder, postsBatch)
@@ -768,7 +831,20 @@ func indexDocuments(ctx context.Context, msgs []common.MegaStreamMessage, esClie
 				batchContext, scored, partial, unscorable, skipped, failed)
 		}
 	}()
+	go func() {
+		defer enrich.Done()
+		scored, unscorable, skipped, failed := did.AttachScores(ctx, didScorer, postsBatch)
+		if didScorer != nil {
+			logger.Debug("[%s] DiD: %d scored, %d unscorable, %d skipped, %d failed",
+				batchContext, scored, unscorable, skipped, failed)
+		}
+	}()
 	enrich.Wait()
+
+	// Needs both scorers' results, so it cannot move into either of them.
+	if fallbacks := did.SelectCombinedScores(postsBatch); fallbacks > 0 {
+		logger.Metric("posts.combined_score.did_count", float64(fallbacks))
+	}
 
 	var (
 		postsIndexed   int

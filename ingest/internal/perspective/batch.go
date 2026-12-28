@@ -35,8 +35,9 @@ const (
 	// the backfill's scan forever, and since they sort oldest-first they
 	// crowd out the posts that actually need scoring.
 	OutcomeNoContent
-	// OutcomeSkipped means the quota policy refused a slot. Leaves the
-	// document unstamped so a backfill picks it up.
+	// OutcomeSkipped means no answer was sought or waited for: the quota policy
+	// refused a slot, the scoring budget ran out, or the API has stopped
+	// answering. Leaves the document unstamped so a backfill picks it up.
 	OutcomeSkipped
 	// OutcomeFailed means the request was made and errored. Also leaves the
 	// document unstamped.
@@ -118,7 +119,7 @@ func (b *BatchScorer) Score(ctx context.Context, inputs []ScoreInput) []ScoreRes
 
 	start := time.Now()
 
-	ctx, cancel := withScoringBudget(ctx)
+	ctx, cancel := WithScoringBudget(ctx)
 	defer cancel()
 
 	var group errgroup.Group
@@ -145,6 +146,15 @@ func (b *BatchScorer) scoreOne(ctx context.Context, input ScoreInput) ScoreResul
 		return result
 	}
 
+	// Checked before the limiter as well as in the client, so an outage does
+	// not leave a batch queueing for slots it has no use for.
+	if b.client.Unavailable() {
+		result.Outcome = OutcomeSkipped
+		result.Err = common.ErrCircuitOpen
+		b.logger.Metric("perspective.score.unavailable_count", 1)
+		return result
+	}
+
 	if err := b.limiter.acquire(ctx); err != nil {
 		result.Outcome = OutcomeSkipped
 		result.Err = err
@@ -161,7 +171,11 @@ func (b *BatchScorer) scoreOne(ctx context.Context, input ScoreInput) ScoreResul
 	case errors.Is(err, ErrLanguageNotSupported):
 		b.logger.Metric("perspective.score.unsupported_language_count", 1)
 		b.scoreMultilingual(ctx, input, &result)
-	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+	case errors.Is(err, common.ErrCircuitOpen):
+		result.Outcome = OutcomeSkipped
+		result.Err = err
+		b.logger.Metric("perspective.score.unavailable_count", 1)
+	case ctx.Err() != nil:
 		// The scoring budget ran out with this request in flight. That is the
 		// same event as a post that never got a slot, not an API fault, and
 		// classifying it as failed would make failed.count mean two things.
@@ -203,7 +217,7 @@ func (b *BatchScorer) scoreMultilingual(ctx context.Context, input ScoreInput, r
 		b.logger.Metric("perspective.score.multilingual_count", 1)
 	case errors.Is(err, ErrLanguageNotSupported):
 		b.logger.Metric("perspective.score.multilingual_unsupported_count", 1)
-	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+	case errors.Is(err, common.ErrCircuitOpen), ctx.Err() != nil:
 		b.logger.Metric("perspective.score.multilingual_skipped_count", 1)
 	default:
 		b.logger.Metric("perspective.score.multilingual_failed_count", 1)
@@ -211,22 +225,24 @@ func (b *BatchScorer) scoreMultilingual(ctx context.Context, input ScoreInput, r
 	}
 }
 
-// scoringBudgetFraction is how much of a batch's remaining time Perspective may
+// scoringBudgetFraction is how much of a batch's remaining time a scorer may
 // spend. The rest belongs to the Elasticsearch write, which runs after
 // enrich.Wait() on the same context in indexDocuments -- so an unbounded
-// Perspective wait does not merely delay scoring, it eats the deadline the
+// scoring wait does not merely delay scoring, it eats the deadline the
 // bulk index needs and a timed-out BulkIndex drops the batch's posts entirely.
 // Scores are advisory; the posts are not.
 const scoringBudgetFraction = 2
 
-// withScoringBudget caps scoring at a fraction of the caller's remaining time.
+// WithScoringBudget caps scoring at a fraction of the caller's remaining time.
+// Shared with internal/did, which runs alongside this scorer under the same
+// batch deadline.
 //
 // Derived from the parent rather than a constant so it tracks the batch timeout
 // in dispatchIndexPosts instead of having to be kept in step with it by hand.
 //
 // A context with no deadline is left alone: that is cmd/backfill_perspective,
 // which is the thing that repairs what this sheds and must not shed in turn.
-func withScoringBudget(ctx context.Context) (context.Context, context.CancelFunc) {
+func WithScoringBudget(ctx context.Context) (context.Context, context.CancelFunc) {
 	deadline, ok := ctx.Deadline()
 	if !ok {
 		return ctx, func() {}

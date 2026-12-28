@@ -57,6 +57,7 @@ Configuration is done through environment variables and command line flags.
 - `--skip-tls-verify` - Skip TLS certificate verification (local development only)
 - `--no-rewind` - Do not rewind to the last processed timestamp on startup (drops intervening data)
 - `--no-perspective` - Skip Perspective API scoring of posts
+- `--no-did` - Skip Dignity in Difference (DiD) scoring of posts
 
 ### Environment Variables
 
@@ -122,48 +123,40 @@ Google's Perspective API and the result is stored on the posts index as
 `perspective_scores` (the 15 raw PRC attribute scores, or 4 for non-English text), `combined_perspective_score`
 (the weighted PRC score in `[0, 1]`), and `perspective_scored_at`.
 
-`combined_perspective_score` is the selected combined score for ranking.
-`combined_perspective_score_metadata.model_id` identifies the model that supplied
-its attributes. The current Perspective-only pipeline writes
-`model_id: "perspective"` and `data_complete: true` when a combined score is available.
-Completeness means every attribute required by the combined-score formula was
-available from the selected model. In the current pipeline, partial and
-unscorable Perspective results have neither a combined score nor its metadata.
-Legacy combined scores without metadata are Perspective results. This metadata
-travels with the score into the quality corpus and Parquet exports.
-
-`constructive_scores` reserves a separate copy of the same raw attribute fields
-for one alternative model, identified by `constructive_model_id` and accompanied
-by `constructive_scored_at`. These optional fields are mapped and exported but
-are not populated by the current scorer.
-
-The intended future behavior is to score with both models and retain both raw
-results, even when Perspective succeeds. The combined score will prefer a usable
-Perspective attribute set, otherwise a usable backup set; partial Perspective
-attributes alone must not prevent fallback. Each scorer's timestamp and, for the
-backup, model ID describe its own outcome. A Perspective outcome does not decide
-backup eligibility, and an existing combined score does not mean both scorers
-have run. Dual scoring and fallback selection are not implemented yet.
+DiD scores every post as well (next section), and the two sets of raw scores are
+stored side by side. `combined_perspective_score` is computed from one of them:
+Perspective's if it scored all 15 attributes, otherwise DiD's.
+`combined_perspective_score_metadata` says which, in `model_id` (`perspective` or
+a DiD version such as `keepmesane-v1`), with `data_complete: true` because a
+combined score is only ever computed from all 15. A combined score without
+metadata predates it and is Perspective's. The score and its metadata travel
+together into the quality corpus and Parquet exports.
 
 This exists so the api does not have to score candidates on the serving path,
 and so we accumulate a complete attribute-score corpus before the Perspective
 API sunsets in January — see greenearth-social/api#368. Replies are not scored.
 
-The current Perspective-only pipeline distinguishes these document states:
+Each scorer's timestamp describes only its own outcome:
 
-| document state | meaning |
+| fields | meaning |
 |---|---|
-| combined score present | scored |
-| `perspective_scored_at` and `perspective_scores`, no combined score | non-English: only the four multilingual attributes were scored (below). No Perspective-derived PRC score. Not retried with Perspective. |
-| `perspective_scored_at` only | unscorable by Perspective — no text at all (an image-only post), or a language no attribute supports (Thai, Turkish). Not retried with Perspective. |
-| no fields | no recorded Perspective outcome. The api scores it live; `backfill_perspective` fills it in. |
+| `perspective_scored_at`, `perspective_scores` with 15 keys | Perspective scored it, and supplied the combined score |
+| `perspective_scored_at`, `perspective_scores` with 4 keys | not English: Perspective scored only the multilingual attributes (below) |
+| `perspective_scored_at` only | Perspective cannot score it: no text, or a language no attribute supports (Thai, Turkish) |
+| no `perspective_scored_at` | no answer from Perspective. `backfill_perspective` retries it |
+| `constructive_scored_at`, `constructive_scores` | DiD scored it |
+| `constructive_scored_at` only | no text to score |
+| no `constructive_scored_at` | no answer from DiD |
+
+A post that has text but no combined score got a full answer from neither. The
+api scores it live, unless `perspective_scored_at` is set.
 
 **Non-English posts.** Every `*_EXPERIMENTAL` attribute in the PRC formula is
 English-only, and the API rejects a whole request if any one requested attribute
 does not support the detected language — between a third and over half of posts,
 depending on the hour. When that happens ingest retries once with just
 `toxicity`, `identity_attack`, `insult` and `threat`, which cover most major
-languages, and stores those raw scores without a combined score. The PRC score
+languages, and stores those raw scores. DiD supplies the combined score. The PRC score
 over four of fifteen attributes is a different quantity, and mixing the two
 would rank posts by language. The retry draws from the same rate limiter;
 `perspective.score.multilingual_count` counts successes, and
@@ -180,9 +173,8 @@ outside the current week would come back `document_missing`, which the write
 path counts as routine. Watch `es.update_perspective_scores.missing_count`
 against `updated_count`: routine one at a time, a misroute in bulk.
 
-The middle state matters more than it looks: without it, every image-only and
-non-English post would be re-submitted on every backfill run and re-queried by
-the api on every feed request, forever.
+The stamp without scores matters more than it looks: without it, every image-only
+post would be re-submitted on every backfill run, forever.
 
 Failures are fail-open: posts are still indexed with no perspective fields.
 Disabled in `--dry-run` mode and by `--no-perspective`, and gated on the
@@ -268,12 +260,11 @@ destination index mapping the fields (below).
 > gated. Expect `0` for the remainder of the period after a mid-period deploy;
 > `0` past the following boundary means the template never landed.
 
-**Adding score metadata to existing indices.** Deploy the posts and quality-post
-templates, then add the metadata mapping to existing destination indices before
-deploying writers or running backfills. `posts-*` below includes the
-`posts-quality-*` indices; quality promotion and backfill writes do not use the
-ingest scoring gate. This additive mapping does not change existing scores or
-populate metadata on old documents.
+**Adding the fields to existing indices.** Deploy the posts and quality-post
+templates, then add the new mappings to the indices that already exist, before
+deploying writers or running backfills: quality promotion and backfill writes do
+not check the mapping first. This changes no existing scores. The raw
+`constructive_*` fields belong only in the posts indices, hence two requests.
 
 ```http
 PUT /posts-*/_mapping
@@ -289,11 +280,36 @@ PUT /posts-*/_mapping
     }
   }
 }
-```
 
-The reserved constructive fields need no writes during this rollout. Before a
-future scorer uses them on older indices, apply their explicit mappings from
-the posts template as well.
+PUT /posts-*,-posts-quality-*/_mapping
+{
+  "properties": {
+    "constructive_model_id": {"type": "keyword"},
+    "constructive_scored_at": {"type": "date", "format": "iso8601"},
+    "constructive_scores": {
+      "type": "object",
+      "dynamic": false,
+      "properties": {
+        "affinity_experimental": {"type": "float", "index": false},
+        "alienation_experimental": {"type": "float", "index": false},
+        "compassion_experimental": {"type": "float", "index": false},
+        "curiosity_experimental": {"type": "float", "index": false},
+        "fearmongering_experimental": {"type": "float", "index": false},
+        "generalization_experimental": {"type": "float", "index": false},
+        "identity_attack": {"type": "float", "index": false},
+        "insult": {"type": "float", "index": false},
+        "moral_outrage_experimental": {"type": "float", "index": false},
+        "personal_story_experimental": {"type": "float", "index": false},
+        "reasoning_experimental": {"type": "float", "index": false},
+        "respect_experimental": {"type": "float", "index": false},
+        "scapegoating_experimental": {"type": "float", "index": false},
+        "threat": {"type": "float", "index": false},
+        "toxicity": {"type": "float", "index": false}
+      }
+    }
+  }
+}
+```
 
 **Metrics.** `perspective.rate_limit.wait_ms` rises first when the budget starts
 binding; `perspective.rate_limit.throttled_count` shows how often. A non-zero
@@ -321,6 +337,51 @@ contended, and a retry adds load to exactly that window — with
 `GE_PERSPECTIVE_RETRY_MAX` at 2, one post could become three requests and two
 backoffs inside a batch that is already short on deadline. `5xx` is still
 retried; that is a transient fault, not contention.
+
+**Outages.** After 20 failed attempts in a row, calls to Perspective pause for
+30 seconds, then one probe decides whether to resume. Without this, a dead API
+costs every batch its full scoring budget in timeouts and retries.
+`perspective.circuit.open_gauge` is `1` while paused, and
+`perspective.score.unavailable_count` counts the posts passed over. Perspective
+shuts down on 2026-12-31: from then on the gauge stays at `1` until
+`GE_PERSPECTIVE_API_KEY` is removed, and DiD supplies every combined score.
+
+**DiD Scoring:**
+
+Each new non-reply post is also scored by
+[Dignity in Difference](https://models.dignityindifference.org/docs/), whose
+`keepmesane` model reproduces the same 15 attributes in any language. Results are
+stored as `constructive_scores`, `constructive_model_id` and
+`constructive_scored_at`, alongside Perspective's rather than instead of them.
+
+It fails open like Perspective scoring, under the same time budget and with the
+same kind of pause (after 5 failed requests in a row, since each carries many
+posts), so either service can be down without holding ingest up. A post DiD did
+not answer for is indexed without its fields.
+
+- `GE_DID_API_KEY` - API key (GSM secret `did-api-key-{env}`). Required, except with `--no-did` or `--dry-run`
+- `GE_DID_HOST` - API host override (default: `https://models.dignityindifference.org`); the devenv points this at its local stub
+- `GE_DID_MODEL` - Model version (default: `keepmesane-v1`). Pinned, so a new release does not change scores by itself
+- `GE_DID_TPS` - This service's share of the account's limit, in texts per second (default: `75`; `5` in stage)
+- `GE_DID_BURST` - Texts admitted at once after a quiet spell (default: `128`)
+- `GE_DID_BATCH_SIZE` - Texts per request (default: `32`)
+- `GE_DID_MAX_CONCURRENCY` - Concurrent requests (default: `4`)
+- `GE_DID_TIMEOUT` - Per-request HTTP timeout (default: `5s`)
+- `GE_DID_RETRY_MAX` - Retries beyond the first attempt (default: `2`). A `429` is retried after its `Retry-After`, if the batch has time
+
+> **The limit is shared.** It counts texts, not requests, across everything using
+> the account: 100 texts/s, split as prod ingest 75, stage ingest 5, and 20 for
+> the api and backfills. `GET /api/v1/me` returns the account's real limits.
+> Ingest averages ~20 posts/s with bursts of ~60, so its share binds only while
+> catching up on a backlog, which it then slows down.
+
+**Metrics.** `did.circuit.open_gauge` at `1` means DiD is down.
+`did.index_gate.ready_gauge` at `0` means the index does not map the fields, so
+nothing is being scored. `did.rate_limit.wait_ms` rising means the share above is
+too small, and `did.score.rate_limited_count` means the shares together exceed
+the account's limit. `posts.did.skipped_count` and `posts.did.failed_count` count
+posts indexed without DiD scores, and `posts.combined_score.did_count` those whose
+combined score came from DiD.
 
 ## Usage
 

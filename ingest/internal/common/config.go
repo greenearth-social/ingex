@@ -123,6 +123,25 @@ type Config struct {
 	PerspectiveMaxConcurrency int           // GE_PERSPECTIVE_MAX_CONCURRENCY, concurrent scoring requests
 	PerspectiveRetryMax       int           // GE_PERSPECTIVE_RETRY_MAX, retries beyond the first attempt
 
+	// Dignity in Difference (DiD) configuration (ingex#579): the scorer that
+	// takes over from Perspective, which shuts down on 2026-12-31.
+	//
+	// The account's limit counts texts per second, not requests, and everything
+	// using the key shares it. The split of its 100 texts/s:
+	//
+	//	prod ingest   75  GE_DID_TPS here; average load is ~20/s, bursts ~60/s
+	//	stage ingest   5  scripts/deploy.sh; stage samples a tenth of the stream
+	//	api + backfill 20  GE_DID_TPM in the api, --tps in cmd/backfill_did
+	DiDAPIKey         string        // GE_DID_API_KEY; required unless --no-did
+	DiDHost           string        // GE_DID_HOST, overridable for the devenv stub
+	DiDModel          string        // GE_DID_MODEL; empty means the version did.DefaultModel pins
+	DiDTPS            int           // GE_DID_TPS, this service's share of the limit, in texts per second
+	DiDBurst          int           // GE_DID_BURST, texts admitted at once after a quiet spell
+	DiDChunkSize      int           // GE_DID_BATCH_SIZE, texts per request; must be <= the plan's batch size
+	DiDMaxConcurrency int           // GE_DID_MAX_CONCURRENCY, concurrent requests
+	DiDTimeout        time.Duration // GE_DID_TIMEOUT, per-request HTTP timeout
+	DiDRetryMax       int           // GE_DID_RETRY_MAX, retries beyond the first attempt
+
 	// Followed-users cache configuration (api#83). Jetstream is the only part
 	// of the system that sees follow and unfollow events as they happen, so it
 	// keeps the API's per-user follow cache current. Leaving FirestoreProject
@@ -209,6 +228,15 @@ func LoadConfig() *Config {
 		PerspectiveTimeout:         getEnvDuration("GE_PERSPECTIVE_TIMEOUT", 2*time.Second),
 		PerspectiveMaxConcurrency:  getEnvInt("GE_PERSPECTIVE_MAX_CONCURRENCY", 32),
 		PerspectiveRetryMax:        getEnvInt("GE_PERSPECTIVE_RETRY_MAX", 2),
+		DiDAPIKey:                  getEnv("GE_DID_API_KEY", ""),
+		DiDHost:                    getEnv("GE_DID_HOST", ""),
+		DiDModel:                   getEnv("GE_DID_MODEL", ""),
+		DiDTPS:                     getEnvInt("GE_DID_TPS", 75),
+		DiDBurst:                   getEnvInt("GE_DID_BURST", 128),
+		DiDChunkSize:               getEnvInt("GE_DID_BATCH_SIZE", 32),
+		DiDMaxConcurrency:          getEnvInt("GE_DID_MAX_CONCURRENCY", 4),
+		DiDTimeout:                 getEnvDuration("GE_DID_TIMEOUT", 5*time.Second),
+		DiDRetryMax:                getEnvInt("GE_DID_RETRY_MAX", 2),
 		FirestoreProject:           getEnv("GE_FIRESTORE_PROJECT", ""),
 		FirestoreDatabase:          getEnv("GE_FIRESTORE_DATABASE", ""),
 		FirestoreEmulatorHost:      getEnv("GE_FIRESTORE_EMULATOR_HOST", ""),
