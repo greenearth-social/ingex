@@ -127,11 +127,11 @@ type Config struct {
 	// takes over from Perspective, which shuts down on 2026-12-31.
 	//
 	// The account's limit counts texts per second, not requests, and everything
-	// using the key shares it. The split of its 100 texts/s:
+	// using the key shares it. The split of its 200 texts/s:
 	//
-	//	prod ingest   75  GE_DID_TPS here; average load is ~20/s, bursts ~60/s
-	//	stage ingest   5  scripts/deploy.sh; stage samples a tenth of the stream
-	//	api + backfill 20  GE_DID_TPM in the api, --tps in cmd/backfill_did
+	//	prod ingest   150  GE_DID_TPS here; average load is ~20/s, bursts ~60/s
+	//	stage ingest   10  scripts/deploy.sh; stage samples a tenth of the stream
+	//	api + backfill 40  GE_DID_TPM in the api, --tps in cmd/backfill_did
 	DiDAPIKey         string        // GE_DID_API_KEY; required unless --no-did
 	DiDHost           string        // GE_DID_HOST, overridable for the devenv stub
 	DiDModel          string        // GE_DID_MODEL; empty means the version did.DefaultModel pins
@@ -231,7 +231,7 @@ func LoadConfig() *Config {
 		DiDAPIKey:                  getEnv("GE_DID_API_KEY", ""),
 		DiDHost:                    getEnv("GE_DID_HOST", ""),
 		DiDModel:                   getEnv("GE_DID_MODEL", ""),
-		DiDTPS:                     getEnvInt("GE_DID_TPS", 75),
+		DiDTPS:                     getEnvInt("GE_DID_TPS", 150),
 		DiDBurst:                   getEnvInt("GE_DID_BURST", 128),
 		DiDChunkSize:               getEnvInt("GE_DID_BATCH_SIZE", 32),
 		DiDMaxConcurrency:          getEnvInt("GE_DID_MAX_CONCURRENCY", 4),
