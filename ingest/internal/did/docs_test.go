@@ -174,6 +174,9 @@ func TestSelectCombinedScores(t *testing.T) {
 		{AtURI: "partial", PerspectiveScores: map[string]float64{"toxicity": 0.1}, PerspectiveScoredAt: "2026-12-28T00:00:00Z",
 			ConstructiveScores: fullScores(0), ConstructiveModelID: DefaultModel},
 		{AtURI: "neither"},
+		// A non-English post during a DiD outage: four attributes are not enough.
+		{AtURI: "partial without DiD", PerspectiveScoredAt: "2026-12-28T00:00:00Z", PerspectiveScores: map[string]float64{
+			"toxicity": 0.1, "identity_attack": 0.1, "insult": 0.1, "threat": 0.1}},
 		{AtURI: "incomplete", ConstructiveScores: incomplete, ConstructiveModelID: DefaultModel},
 	}
 	if got := SelectCombinedScores(docs); got != 1 {
