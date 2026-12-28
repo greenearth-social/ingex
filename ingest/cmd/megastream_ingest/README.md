@@ -369,8 +369,8 @@ go run ./cmd/backfill_did --since 2027-01-14T09:00:00Z --until 2027-01-14T11:30:
 ```
 
 It takes 20 texts/s of the shared limit (`--tps`), so a full day of posts takes
-about a day, stops if DiD stops answering, and can be re-run. It keeps
-combined scores that Perspective supplied.
+about a day, stops if DiD stops answering, and can be re-run. It records each
+post's `language` too, and keeps combined scores that Perspective supplied.
 
 **Language.** DiD tracks Perspective closely in English, but much less so in
 other languages: on a stage sample the two correlated at 0.99 on toxicity for

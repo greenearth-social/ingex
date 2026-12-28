@@ -42,6 +42,9 @@ type ConstructiveUpdate struct {
 	// combined score from this scorer; nil leaves the stored one alone.
 	Combined         *float64
 	CombinedMetadata *CombinedPerspectiveScoreMetadata
+	// Language is PostDoc.Language. Set even if the post has one already, since
+	// posts from before it was recorded do not.
+	Language string
 }
 
 // BulkUpdatePerspectiveScores writes Perspective's fields onto existing posts.
@@ -70,7 +73,7 @@ func BulkUpdatePerspectiveScores(ctx context.Context, client *elasticsearch.Clie
 func BulkUpdateConstructiveScores(ctx context.Context, client *elasticsearch.Client, updates []ConstructiveUpdate, dryRun bool, logger *IngestLogger) (int, error) {
 	fields := make([]scoreFields, len(updates))
 	for i, update := range updates {
-		doc := map[string]interface{}{"constructive_scored_at": update.ScoredAt}
+		doc := map[string]interface{}{"constructive_scored_at": update.ScoredAt, "language": update.Language}
 		if len(update.Scores) > 0 {
 			doc["constructive_scores"] = update.Scores
 			doc["constructive_model_id"] = update.ModelID

@@ -109,7 +109,7 @@ func workingService(t *testing.T) string {
 func TestBackfillFillsOnlyWhatIsMissing(t *testing.T) {
 	es := &fakeES{pages: [][]string{
 		{
-			hit("posts-w52", "none", "text", ""),
+			hit("posts-w52", "none", "Thanks for explaining, I hadn't thought of that.", ""),
 			hit("posts-w53", "scored", "text", `,"combined_perspective_score":0`),
 		},
 		{hit("posts-w53", "empty", " ", "")},
@@ -133,6 +133,10 @@ func TestBackfillFillsOnlyWhatIsMissing(t *testing.T) {
 		none.doc["combined_perspective_score"] == nil || none.doc["constructive_scores"] == nil {
 		t.Errorf("unscored post was written as %s", none.doc)
 	}
+	// Without it the api would ignore the score just written.
+	if string(none.doc["language"]) != `"en"` {
+		t.Errorf("language = %s, want en", none.doc["language"])
+	}
 	scored := es.written["scored"].doc
 	if scored["constructive_scores"] == nil || string(scored["constructive_model_id"]) != `"keepmesane-v1"` {
 		t.Errorf("already combined post lacks DiD's scores: %s", scored)
@@ -141,8 +145,8 @@ func TestBackfillFillsOnlyWhatIsMissing(t *testing.T) {
 		t.Errorf("Perspective's combined score was overwritten: %s", scored)
 	}
 	empty := es.written["empty"].doc
-	if len(empty) != 1 || empty["constructive_scored_at"] == nil {
-		t.Errorf("a post with no text must be stamped and nothing else: %s", empty)
+	if len(empty) != 2 || empty["constructive_scored_at"] == nil || string(empty["language"]) != `"und"` {
+		t.Errorf("a post with no text must be stamped and gain no scores: %s", empty)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"github.com/elastic/go-elasticsearch/v9"
 
 	"github.com/greenearth/ingest/internal/common"
+	"github.com/greenearth/ingest/internal/language"
 )
 
 // BackfillConfig parameterises a backfill pass.
@@ -95,7 +96,9 @@ func (b *backfill) page(ctx context.Context, posts []common.UnscoredPost) error 
 	updates := make([]common.ConstructiveUpdate, 0, len(posts))
 	for i, result := range results {
 		post := posts[i]
-		update := common.ConstructiveUpdate{Index: post.Index, AtURI: post.AtURI, ScoredAt: scoredAt}
+		update := common.ConstructiveUpdate{
+			Index: post.Index, AtURI: post.AtURI, ScoredAt: scoredAt, Language: language.Detect(post.Content),
+		}
 		switch result.Outcome {
 		case OutcomeScored:
 			update.Scores, update.ModelID = result.Scores, result.ModelID
