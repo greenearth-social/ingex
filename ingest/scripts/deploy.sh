@@ -483,14 +483,14 @@ deploy_megastream_service() {
     local perspective_qps="${GE_PERSPECTIVE_QPS:-$perspective_qps_default}"
     local perspective_on_quota="${GE_PERSPECTIVE_ON_QUOTA:-wait}"
 
-    # DiD scoring of posts at ingest (ingex#579). The account's 100 texts/s are
+    # DiD scoring of posts at ingest (ingex#579). The account's 200 texts/s are
     # shared by prod and stage ingest, the api and backfills; the split is in
     # the DiD comment in internal/common/config.go. Stage samples a tenth of the
     # stream, so its rate is low and the default burst carries its batches.
     local did_api_key_secret="did-api-key-$GE_ENVIRONMENT"
-    local did_tps_default=75
+    local did_tps_default=150
     if [ "$GE_ENVIRONMENT" = "stage" ]; then
-        did_tps_default=5
+        did_tps_default=10
     fi
     local did_tps="${GE_DID_TPS:-$did_tps_default}"
 
