@@ -394,7 +394,7 @@ scoring (`--no-did`) they are not loaded, and `language` is not written.
 - `GE_DID_API_KEY` - API key (GSM secret `did-api-key-{env}`). Required, except with `--no-did` or `--dry-run`
 - `GE_DID_HOST` - API host override (default: `https://models.dignityindifference.org`); the devenv points this at its local stub
 - `GE_DID_MODEL` - Model version (default: `keepmesane-v1`). Pinned, so a new release does not change scores by itself
-- `GE_DID_TPS` - This service's share of the account's limit, in texts per second (default: `150`; `10` in stage)
+- `GE_DID_TPS` - This service's share of the account's limit, in texts per second (default: `150`; `20` in stage)
 - `GE_DID_BURST` - Texts admitted at once after a quiet spell (default: `128`)
 - `GE_DID_BATCH_SIZE` - Texts per request (default: `32`)
 - `GE_DID_MAX_CONCURRENCY` - Concurrent requests (default: `4`)
@@ -402,7 +402,7 @@ scoring (`--no-did`) they are not loaded, and `language` is not written.
 - `GE_DID_RETRY_MAX` - Retries beyond the first attempt (default: `2`). A `429` is retried after its `Retry-After`, if the batch has time
 
 > **The limit is shared.** It counts texts, not requests, across everything using
-> the account: 200 texts/s, split as prod ingest 150, stage ingest 10, and 40 for
+> the account: 200 texts/s, split as prod ingest 150, stage ingest 20, and 30 for
 > the api and backfills. `GET /api/v1/me` returns the account's real limits.
 > Ingest averages ~20 posts/s with bursts of ~60, so its share binds only while
 > catching up on a backlog, which it then slows down.

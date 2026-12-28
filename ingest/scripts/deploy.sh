@@ -486,11 +486,12 @@ deploy_megastream_service() {
     # DiD scoring of posts at ingest (ingex#579). The account's 200 texts/s are
     # shared by prod and stage ingest, the api and backfills; the split is in
     # the DiD comment in internal/common/config.go. Stage samples a tenth of the
-    # stream, so its rate is low and the default burst carries its batches.
+    # stream, but its posts arrive in batches of up to ~280 that must be scored
+    # within the ~15s scoring budget; at 10/s the ends of those went unscored.
     local did_api_key_secret="did-api-key-$GE_ENVIRONMENT"
     local did_tps_default=150
     if [ "$GE_ENVIRONMENT" = "stage" ]; then
-        did_tps_default=10
+        did_tps_default=20
     fi
     local did_tps="${GE_DID_TPS:-$did_tps_default}"
 

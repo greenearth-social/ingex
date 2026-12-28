@@ -354,10 +354,10 @@ func TestLoadConfig_DiDDefaults(t *testing.T) {
 	if config.DiDAPIKey != "" {
 		t.Errorf("DiDAPIKey = %q, want no default: megastream refuses to start without a real one", config.DiDAPIKey)
 	}
-	// The account's 200 texts/s are shared by prod ingest, stage ingest (10,
-	// scripts/deploy.sh), and the api with backfills (40). Raising one share
+	// The account's 200 texts/s are shared by prod ingest, stage ingest (20,
+	// scripts/deploy.sh), and the api with backfills (30). Raising one share
 	// means lowering another; see the DiD comment in config.go.
-	if got := config.DiDTPS + 10 + 40; got != 200 {
+	if got := config.DiDTPS + 20 + 30; got != 200 {
 		t.Errorf("the shares of DiD's limit add up to %d texts/s, want 200", got)
 	}
 	// A request can never be admitted if it is larger than the burst.

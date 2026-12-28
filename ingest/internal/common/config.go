@@ -130,8 +130,8 @@ type Config struct {
 	// using the key shares it. The split of its 200 texts/s:
 	//
 	//	prod ingest   150  GE_DID_TPS here; average load is ~20/s, bursts ~60/s
-	//	stage ingest   10  scripts/deploy.sh; stage samples a tenth of the stream
-	//	api + backfill 40  GE_DID_TPM in the api, --tps in cmd/backfill_did
+	//	stage ingest   20  scripts/deploy.sh; low average, but batches reach ~280 posts
+	//	api + backfill 30  GE_DID_TPM in the api, --tps in cmd/backfill_did
 	DiDAPIKey         string        // GE_DID_API_KEY; required unless --no-did
 	DiDHost           string        // GE_DID_HOST, overridable for the devenv stub
 	DiDModel          string        // GE_DID_MODEL; empty means the version did.DefaultModel pins

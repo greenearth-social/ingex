@@ -147,14 +147,20 @@ func TestScoringLeavesTimeForTheWrite(t *testing.T) {
 	})
 	defer close(released)
 
-	ctx, cancel := context.WithTimeout(t.Context(), 600*time.Millisecond)
+	// As the service does at startup: loading takes seconds under -race, which
+	// would otherwise count against the deadline below.
+	language.Preload()
+
+	// Scoring may use half the deadline, so 1s should be left. Asking for only
+	// half of that leaves room for a slow CI machine.
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	docs := posts("a", "b")
 	_, _, skipped, _ := AttachScores(ctx, testScorer(server.URL, 1), docs)
 	if skipped != 2 {
 		t.Errorf("skipped = %d, want 2", skipped)
 	}
-	if deadline, _ := ctx.Deadline(); time.Until(deadline) < 200*time.Millisecond {
+	if deadline, _ := ctx.Deadline(); time.Until(deadline) < 500*time.Millisecond {
 		t.Errorf("only %v left for the write", time.Until(deadline))
 	}
 }
