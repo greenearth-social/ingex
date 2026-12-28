@@ -30,7 +30,69 @@ type PerspectiveUpdate struct {
 	ScoredAt      string
 }
 
-// BulkUpdatePerspectiveScores writes perspective fields onto existing posts.
+// ConstructiveUpdate is one post's outcome from the second scorer (DiD), ready
+// to write. Scores is nil for a post with no text, which is stamped only.
+type ConstructiveUpdate struct {
+	Index    string // concrete index, as for PerspectiveUpdate
+	AtURI    string
+	Scores   map[string]float64
+	ModelID  string
+	ScoredAt string
+	// Combined is set, with its metadata, only when the post should take its
+	// combined score from this scorer; nil leaves the stored one alone.
+	Combined         *float64
+	CombinedMetadata *CombinedPerspectiveScoreMetadata
+}
+
+// BulkUpdatePerspectiveScores writes Perspective's fields onto existing posts.
+// Returns the number of documents successfully updated.
+func BulkUpdatePerspectiveScores(ctx context.Context, client *elasticsearch.Client, updates []PerspectiveUpdate, dryRun bool, logger *IngestLogger) (int, error) {
+	fields := make([]scoreFields, len(updates))
+	for i, update := range updates {
+		doc := map[string]interface{}{"perspective_scored_at": update.ScoredAt}
+		if update.CombinedScore != nil {
+			doc["combined_perspective_score"] = *update.CombinedScore
+			doc["combined_perspective_score_metadata"] = CombinedPerspectiveScoreMetadata{
+				ModelID:      "perspective",
+				DataComplete: true,
+			}
+		}
+		if len(update.Scores) > 0 {
+			doc["perspective_scores"] = update.Scores
+		}
+		fields[i] = scoreFields{index: update.Index, atURI: update.AtURI, doc: doc}
+	}
+	return bulkUpdateScoreFields(ctx, client, fields, "perspective", dryRun, logger)
+}
+
+// BulkUpdateConstructiveScores writes the second scorer's fields onto existing
+// posts. Returns the number of documents successfully updated.
+func BulkUpdateConstructiveScores(ctx context.Context, client *elasticsearch.Client, updates []ConstructiveUpdate, dryRun bool, logger *IngestLogger) (int, error) {
+	fields := make([]scoreFields, len(updates))
+	for i, update := range updates {
+		doc := map[string]interface{}{"constructive_scored_at": update.ScoredAt}
+		if len(update.Scores) > 0 {
+			doc["constructive_scores"] = update.Scores
+			doc["constructive_model_id"] = update.ModelID
+		}
+		if update.Combined != nil {
+			doc["combined_perspective_score"] = *update.Combined
+			doc["combined_perspective_score_metadata"] = update.CombinedMetadata
+		}
+		fields[i] = scoreFields{index: update.Index, atURI: update.AtURI, doc: doc}
+	}
+	return bulkUpdateScoreFields(ctx, client, fields, "constructive", dryRun, logger)
+}
+
+// scoreFields is a partial document of scoring fields for one existing post.
+type scoreFields struct {
+	index string // concrete index; see PerspectiveUpdate.Index
+	atURI string
+	doc   map[string]interface{}
+}
+
+// bulkUpdateScoreFields writes scoring fields onto existing posts. kind names
+// the scorer in metrics (es.update_<kind>_scores.*) and log lines.
 //
 // This is a partial `update` rather than a re-index for a reason worth keeping:
 // the documents it targets already carry their embeddings, and rewriting a
@@ -49,15 +111,14 @@ type PerspectiveUpdate struct {
 // on, because the value that looks most natural to pass ("posts_recent", the
 // index the scan was given) is an alias, and that is exactly the bug: the
 // update lands on the alias's write index, where the document is not.
-//
-// Returns the number of documents successfully updated.
-func BulkUpdatePerspectiveScores(ctx context.Context, client *elasticsearch.Client, updates []PerspectiveUpdate, dryRun bool, logger *IngestLogger) (int, error) {
+func bulkUpdateScoreFields(ctx context.Context, client *elasticsearch.Client, updates []scoreFields, kind string, dryRun bool, logger *IngestLogger) (int, error) {
+	metric := "es.update_" + kind + "_scores"
 	if len(updates) == 0 {
 		return 0, nil
 	}
 
 	if dryRun {
-		logger.Debug("Dry-run: Skipping bulk update of %d post perspective scores", len(updates))
+		logger.Debug("Dry-run: Skipping bulk update of %d post scores", len(updates))
 		return 0, nil
 	}
 
@@ -67,20 +128,20 @@ func BulkUpdatePerspectiveScores(ctx context.Context, client *elasticsearch.Clie
 	skippedNoIndex := 0
 
 	for _, update := range updates {
-		authorDID := ExtractDIDFromATURI(update.AtURI)
+		authorDID := ExtractDIDFromATURI(update.atURI)
 		if authorDID == "" {
 			skippedNoRouting++
 			continue
 		}
-		if update.Index == "" {
+		if update.index == "" {
 			skippedNoIndex++
 			continue
 		}
 
 		meta := map[string]interface{}{
 			"update": map[string]interface{}{
-				"_index":  update.Index,
-				"_id":     update.AtURI,
+				"_index":  update.index,
+				"_id":     update.atURI,
 				"routing": authorDID,
 			},
 		}
@@ -91,19 +152,7 @@ func BulkUpdatePerspectiveScores(ctx context.Context, client *elasticsearch.Clie
 		buf.Write(metaJSON)
 		buf.WriteByte('\n')
 
-		doc := map[string]interface{}{"perspective_scored_at": update.ScoredAt}
-		if update.CombinedScore != nil {
-			doc["combined_perspective_score"] = *update.CombinedScore
-			doc["combined_perspective_score_metadata"] = CombinedPerspectiveScoreMetadata{
-				ModelID:      "perspective",
-				DataComplete: true,
-			}
-		}
-		if len(update.Scores) > 0 {
-			doc["perspective_scores"] = update.Scores
-		}
-
-		updateJSON, err := json.Marshal(map[string]interface{}{"doc": doc})
+		updateJSON, err := json.Marshal(map[string]interface{}{"doc": update.doc})
 		if err != nil {
 			return 0, fmt.Errorf("failed to marshal update body: %w", err)
 		}
@@ -117,13 +166,13 @@ func BulkUpdatePerspectiveScores(ctx context.Context, client *elasticsearch.Clie
 	// whose URI will not yield a DID can never be scored, and a rate that is
 	// anything but flat-zero says something upstream has changed.
 	if skippedNoRouting > 0 {
-		logger.Metric("es.update_perspective_scores.skipped_no_routing_count", float64(skippedNoRouting))
-		logger.Debug("Skipped %d perspective updates with unparseable AT-URIs", skippedNoRouting)
+		logger.Metric(metric+".skipped_no_routing_count", float64(skippedNoRouting))
+		logger.Debug("Skipped %d %s updates with unparseable AT-URIs", skippedNoRouting, kind)
 	}
 	// Unlike an unparseable AT-URI, this is a caller bug rather than bad data.
 	if skippedNoIndex > 0 {
-		logger.Error("Skipped %d perspective updates with no index set; the scan must "+
-			"carry each hit's _index through to the update", skippedNoIndex)
+		logger.Error("Skipped %d %s updates with no index set; the scan must "+
+			"carry each hit's _index through to the update", skippedNoIndex, kind)
 	}
 	if queued == 0 {
 		return 0, nil
@@ -134,9 +183,9 @@ func BulkUpdatePerspectiveScores(ctx context.Context, client *elasticsearch.Clie
 		bytes.NewReader(buf.Bytes()),
 		client.Bulk.WithContext(ctx),
 	)
-	logger.Metric("es.update_perspective_scores.duration_ms", float64(time.Since(start).Milliseconds()))
+	logger.Metric(metric+".duration_ms", float64(time.Since(start).Milliseconds()))
 	if err != nil {
-		logger.Metric("es.update_perspective_scores.error_count", 1)
+		logger.Metric(metric+".error_count", 1)
 		return 0, fmt.Errorf("bulk update request failed: %w", err)
 	}
 	defer func() {
@@ -146,7 +195,7 @@ func BulkUpdatePerspectiveScores(ctx context.Context, client *elasticsearch.Clie
 	}()
 
 	if res.IsError() {
-		logger.Metric("es.update_perspective_scores.error_count", 1)
+		logger.Metric(metric+".error_count", 1)
 		return 0, fmt.Errorf("bulk update request returned error: %s", res.String())
 	}
 
@@ -166,7 +215,7 @@ func BulkUpdatePerspectiveScores(ctx context.Context, client *elasticsearch.Clie
 		return 0, fmt.Errorf("failed to parse bulk update response: %w", err)
 	}
 
-	logger.Metric("es.update_perspective_scores.took_ms", float64(bulkResponse.Took))
+	logger.Metric(metric+".took_ms", float64(bulkResponse.Took))
 
 	updated := 0
 	missing := 0
@@ -189,8 +238,8 @@ func BulkUpdatePerspectiveScores(ctx context.Context, client *elasticsearch.Clie
 	}
 
 	if firstError != "" {
-		logger.Error("Some perspective updates failed (first error: %s)", firstError)
-		logger.Metric("es.update_perspective_scores.error_count", 1)
+		logger.Error("Some %s updates failed (first error: %s)", kind, firstError)
+		logger.Metric(metric+".error_count", 1)
 	}
 
 	// Routine one at a time, a symptom in bulk: a whole batch coming back
@@ -198,16 +247,16 @@ func BulkUpdatePerspectiveScores(ctx context.Context, client *elasticsearch.Clie
 	// expected is what let exactly that go unnoticed. Counted so the ratio to
 	// updated_count is visible rather than inferred from a low update count.
 	if missing > 0 {
-		logger.Metric("es.update_perspective_scores.missing_count", float64(missing))
+		logger.Metric(metric+".missing_count", float64(missing))
 		if missing == queued {
-			logger.Error("All %d perspective updates in this batch reported document_missing; "+
-				"if this repeats, the writes are going to the wrong index", missing)
+			logger.Error("All %d %s updates in this batch reported document_missing; "+
+				"if this repeats, the writes are going to the wrong index", missing, kind)
 		} else {
-			logger.Debug("%d of %d perspective updates reported document_missing (aged out)", missing, queued)
+			logger.Debug("%d of %d %s updates reported document_missing (aged out)", missing, queued, kind)
 		}
 	}
 
-	logger.Metric("es.update_perspective_scores.updated_count", float64(updated))
+	logger.Metric(metric+".updated_count", float64(updated))
 	return updated, nil
 }
 
@@ -220,6 +269,21 @@ type UnscoredPost struct {
 	// alias, which spans one index per retention period, so the index a
 	// document lives in has to travel with it — see PerspectiveUpdate.Index.
 	Index string
+	// HasCombinedScore reports whether the post already carries a combined
+	// score, from whichever scorer.
+	HasCombinedScore bool
+}
+
+// UnscoredQuery selects the posts a backfill should visit.
+type UnscoredQuery struct {
+	Index string // normally the posts_recent alias
+	// StampField is the scorer's own timestamp. Its absence is what makes a
+	// post unscored.
+	StampField string
+	// TimeField and the RFC 3339 bounds on it limit the scan. Since is
+	// inclusive, Until exclusive, and empty means unbounded.
+	TimeField    string
+	Since, Until string
 }
 
 // PostScanCursor carries a page's paging state. HitCount is the number of hits
@@ -236,12 +300,12 @@ type PostScanCursor struct {
 	HitCount  int
 }
 
-// FetchUnscoredPosts pages through posts that have never been submitted to the
-// Perspective API, oldest first.
+// FetchUnscoredPosts pages through posts that a scorer has never given an
+// answer for, oldest first.
 //
-// "Never submitted" is the absence of perspective_scored_at, not the absence of
-// a score: posts the API declined to score carry the timestamp with no score,
-// and re-submitting them would burn quota to be declined again.
+// That is the absence of the scorer's timestamp, not the absence of a score:
+// posts it could not score carry the timestamp with no score, and submitting
+// them again would spend quota to get the same answer.
 //
 // Paging is search_after over (created_at, indexed_at, at_uri). The at_uri is
 // the part that is easy to leave out and expensive to omit: search_after
@@ -260,8 +324,7 @@ func FetchUnscoredPosts(
 	ctx context.Context,
 	client *elasticsearch.Client,
 	logger *IngestLogger,
-	index string,
-	startTime string,
+	scan UnscoredQuery,
 	after PostScanCursor,
 	size int,
 ) ([]UnscoredPost, PostScanCursor, error) {
@@ -273,16 +336,21 @@ func FetchUnscoredPosts(
 		map[string]interface{}{
 			"bool": map[string]interface{}{
 				"must_not": map[string]interface{}{
-					"exists": map[string]interface{}{"field": "perspective_scored_at"},
+					"exists": map[string]interface{}{"field": scan.StampField},
 				},
 			},
 		},
 	}
-	if startTime != "" {
+	bounds := map[string]interface{}{}
+	if scan.Since != "" {
+		bounds["gte"] = scan.Since
+	}
+	if scan.Until != "" {
+		bounds["lt"] = scan.Until
+	}
+	if len(bounds) > 0 {
 		filters = append(filters, map[string]interface{}{
-			"range": map[string]interface{}{
-				"created_at": map[string]interface{}{"gte": startTime},
-			},
+			"range": map[string]interface{}{scan.TimeField: bounds},
 		})
 	}
 
@@ -291,7 +359,7 @@ func FetchUnscoredPosts(
 			"bool": map[string]interface{}{"filter": filters},
 		},
 		"size":    size,
-		"_source": []string{"at_uri", "content", "created_at", "indexed_at"},
+		"_source": []string{"at_uri", "content", "created_at", "indexed_at", "combined_perspective_score"},
 		"sort": []interface{}{
 			map[string]interface{}{"created_at": "asc"},
 			map[string]interface{}{"indexed_at": "asc"},
@@ -312,7 +380,7 @@ func FetchUnscoredPosts(
 	start := time.Now()
 	res, err := client.Search(
 		client.Search.WithContext(ctx),
-		client.Search.WithIndex(index),
+		client.Search.WithIndex(scan.Index),
 		client.Search.WithBody(bytes.NewReader(queryJSON)),
 	)
 	logger.Metric("es.fetch_unscored_posts.duration_ms", float64(time.Since(start).Milliseconds()))
@@ -338,6 +406,8 @@ func FetchUnscoredPosts(
 					Content   string `json:"content"`
 					CreatedAt string `json:"created_at"`
 					IndexedAt string `json:"indexed_at"`
+					// A pointer, because zero is a real score.
+					CombinedScore *float64 `json:"combined_perspective_score"`
 				} `json:"_source"`
 			} `json:"hits"`
 		} `json:"hits"`
@@ -359,8 +429,77 @@ func FetchUnscoredPosts(
 			AtURI:   hit.Source.AtURI,
 			Content: hit.Source.Content,
 			Index:   hit.Index,
+
+			HasCombinedScore: hit.Source.CombinedScore != nil,
 		})
 	}
 
 	return posts, cursor, nil
+}
+
+// ScanStats reports how far ScanUnscoredPosts got.
+type ScanStats struct {
+	Scanned int // hits returned, usable or not
+	Pages   int
+}
+
+// ScanUnscoredPosts calls handle with each page of posts that scan selects,
+// oldest first, until there are none left, maxPosts have been scanned (zero
+// means no limit), ctx is cancelled, or handle returns an error.
+//
+// Cancellation is a clean stop rather than an error. Progress is durable as far
+// as handle makes it so: stamped posts drop out of the next scan.
+func ScanUnscoredPosts(
+	ctx context.Context,
+	client *elasticsearch.Client,
+	logger *IngestLogger,
+	scan UnscoredQuery,
+	pageSize, maxPosts int,
+	handle func([]UnscoredPost) error,
+) (ScanStats, error) {
+	var stats ScanStats
+	if pageSize <= 0 {
+		pageSize = 500
+	}
+
+	var after PostScanCursor
+	for ctx.Err() == nil {
+		size := pageSize
+		if maxPosts > 0 {
+			size = min(size, maxPosts-stats.Scanned)
+		}
+		if size <= 0 {
+			break
+		}
+
+		posts, cursor, err := FetchUnscoredPosts(ctx, client, logger, scan, after, size)
+		if err != nil {
+			if ctx.Err() != nil {
+				break
+			}
+			return stats, fmt.Errorf("scan for unscored posts: %w", err)
+		}
+		if cursor.HitCount == 0 {
+			break
+		}
+		stats.Pages++
+		stats.Scanned += cursor.HitCount
+
+		if err := handle(posts); err != nil {
+			return stats, err
+		}
+
+		// A page that came back short of what was asked for is the last one.
+		if cursor.HitCount < size {
+			break
+		}
+		if cursor.CreatedAt == "" || cursor.IndexedAt == "" || cursor.AtURI == "" {
+			// Without a complete cursor the next page would repeat this one
+			// forever, or skip past documents sharing the last sort key.
+			logger.Error("Backfill stopping: page %d returned an incomplete sort cursor", stats.Pages)
+			break
+		}
+		after = cursor
+	}
+	return stats, nil
 }

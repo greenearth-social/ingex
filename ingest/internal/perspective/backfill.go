@@ -2,6 +2,7 @@ package perspective
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -71,113 +72,97 @@ func Backfill(
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	pageSize := cfg.PageSize
-	if pageSize <= 0 {
-		pageSize = 500
-	}
 
-	var windowStart string
+	scan := common.UnscoredQuery{
+		Index:      cfg.SourceIndex,
+		StampField: "perspective_scored_at",
+		TimeField:  "created_at",
+	}
 	if cfg.Window > 0 {
-		windowStart = now.Add(-cfg.Window).UTC().Format(time.RFC3339)
+		scan.Since = now.Add(-cfg.Window).UTC().Format(time.RFC3339)
 	}
 
-	var after common.PostScanCursor
-	for {
-		if err := ctx.Err(); err != nil {
-			return stats, nil //nolint:nilerr // cancellation is a clean stop, not a failure; the caller reports partial stats
-		}
+	scanned, err := common.ScanUnscoredPosts(ctx, client, logger, scan, cfg.PageSize, cfg.MaxPosts,
+		func(posts []common.UnscoredPost) error {
+			return backfillPage(ctx, client, logger, scorer, posts, &stats, dryRun)
+		})
+	stats.Scanned, stats.Pages = scanned.Scanned, scanned.Pages
+	return stats, err
+}
 
-		size := pageSize
-		if cfg.MaxPosts > 0 && cfg.MaxPosts-stats.Scanned < size {
-			size = cfg.MaxPosts - stats.Scanned
-		}
-		if size <= 0 {
-			break
-		}
-
-		posts, cursor, err := common.FetchUnscoredPosts(
-			ctx, client, logger, cfg.SourceIndex, windowStart, after, size,
-		)
-		if err != nil {
-			return stats, fmt.Errorf("scan for unscored posts: %w", err)
-		}
-		if cursor.HitCount == 0 {
-			break
-		}
-
-		stats.Pages++
-		stats.Scanned += cursor.HitCount
-
-		inputs := make([]ScoreInput, len(posts))
-		// The write has to go to the concrete index the document lives in, not
-		// to cfg.SourceIndex — that is normally the posts_recent alias, and an
-		// update addressed to an alias lands on its write index, which for any
-		// document outside the current period is the wrong one. Keyed by AT-URI
-		// rather than by position so it does not depend on Score preserving
-		// input order; URIs are unique within a page.
-		indexByURI := make(map[string]string, len(posts))
-		for i, post := range posts {
-			inputs[i] = ScoreInput{AtURI: post.AtURI, Content: post.Content}
-			indexByURI[post.AtURI] = post.Index
-		}
-
-		scoredAt := time.Now().UTC().Format(time.RFC3339)
-		updates := make([]common.PerspectiveUpdate, 0, len(posts))
-		for _, result := range scorer.Score(ctx, inputs) {
-			switch result.Outcome {
-			case OutcomeScored:
-				combined := result.Combined
-				updates = append(updates, common.PerspectiveUpdate{
-					Index:         indexByURI[result.AtURI],
-					AtURI:         result.AtURI,
-					Scores:        result.Scores,
-					CombinedScore: &combined,
-					ScoredAt:      scoredAt,
-				})
-				stats.Scored++
-			case OutcomePartiallyScored:
-				updates = append(updates, common.PerspectiveUpdate{
-					Index:    indexByURI[result.AtURI],
-					AtURI:    result.AtURI,
-					Scores:   result.Scores,
-					ScoredAt: scoredAt,
-				})
-				stats.PartiallyScored++
-			case OutcomeUnsupportedLanguage, OutcomeNoContent:
-				updates = append(updates, common.PerspectiveUpdate{
-					Index:    indexByURI[result.AtURI],
-					AtURI:    result.AtURI,
-					ScoredAt: scoredAt,
-				})
-				stats.Unscorable++
-			case OutcomeSkipped:
-				stats.Skipped++
-			case OutcomeFailed:
-				stats.Failed++
-			}
-		}
-
-		updated, err := common.BulkUpdatePerspectiveScores(ctx, client, updates, dryRun, logger)
-		if err != nil {
-			return stats, fmt.Errorf("write perspective scores: %w", err)
-		}
-		stats.Updated += updated
-
-		logger.Debug("Backfill page %d: %d scanned, %d scored, %d partially scored, %d unscorable, %d skipped, %d failed, %d written",
-			stats.Pages, len(posts), stats.Scored, stats.PartiallyScored, stats.Unscorable, stats.Skipped, stats.Failed, updated)
-
-		// A page that came back short of what was asked for is the last one.
-		if cursor.HitCount < size {
-			break
-		}
-		if cursor.CreatedAt == "" || cursor.IndexedAt == "" || cursor.AtURI == "" {
-			// Without a complete cursor the next page would repeat this one
-			// forever, or skip past documents sharing the last sort key.
-			logger.Error("Backfill stopping: page %d returned an incomplete sort cursor", stats.Pages)
-			break
-		}
-		after = cursor
+// backfillPage scores one page of posts and writes the results, adding to stats.
+func backfillPage(
+	ctx context.Context,
+	client *elasticsearch.Client,
+	logger *common.IngestLogger,
+	scorer *BatchScorer,
+	posts []common.UnscoredPost,
+	stats *BackfillStats,
+	dryRun bool,
+) error {
+	inputs := make([]ScoreInput, len(posts))
+	// The write has to go to the concrete index the document lives in, not
+	// to cfg.SourceIndex — that is normally the posts_recent alias, and an
+	// update addressed to an alias lands on its write index, which for any
+	// document outside the current period is the wrong one. Keyed by AT-URI
+	// rather than by position so it does not depend on Score preserving
+	// input order; URIs are unique within a page.
+	indexByURI := make(map[string]string, len(posts))
+	for i, post := range posts {
+		inputs[i] = ScoreInput{AtURI: post.AtURI, Content: post.Content}
+		indexByURI[post.AtURI] = post.Index
 	}
 
-	return stats, nil
+	apiDown := false
+	scoredAt := time.Now().UTC().Format(time.RFC3339)
+	updates := make([]common.PerspectiveUpdate, 0, len(posts))
+	for _, result := range scorer.Score(ctx, inputs) {
+		switch result.Outcome {
+		case OutcomeScored:
+			combined := result.Combined
+			updates = append(updates, common.PerspectiveUpdate{
+				Index:         indexByURI[result.AtURI],
+				AtURI:         result.AtURI,
+				Scores:        result.Scores,
+				CombinedScore: &combined,
+				ScoredAt:      scoredAt,
+			})
+			stats.Scored++
+		case OutcomePartiallyScored:
+			updates = append(updates, common.PerspectiveUpdate{
+				Index:    indexByURI[result.AtURI],
+				AtURI:    result.AtURI,
+				Scores:   result.Scores,
+				ScoredAt: scoredAt,
+			})
+			stats.PartiallyScored++
+		case OutcomeUnsupportedLanguage, OutcomeNoContent:
+			updates = append(updates, common.PerspectiveUpdate{
+				Index:    indexByURI[result.AtURI],
+				AtURI:    result.AtURI,
+				ScoredAt: scoredAt,
+			})
+			stats.Unscorable++
+		case OutcomeSkipped:
+			stats.Skipped++
+			apiDown = apiDown || errors.Is(result.Err, common.ErrCircuitOpen)
+		case OutcomeFailed:
+			stats.Failed++
+		}
+	}
+
+	updated, err := common.BulkUpdatePerspectiveScores(ctx, client, updates, dryRun, logger)
+	if err != nil {
+		return fmt.Errorf("write perspective scores: %w", err)
+	}
+	stats.Updated += updated
+
+	logger.Debug("Backfill so far: %d scored, %d partially scored, %d unscorable, %d skipped, %d failed, %d written",
+		stats.Scored, stats.PartiallyScored, stats.Unscorable, stats.Skipped, stats.Failed, stats.Updated)
+
+	// Carrying on would page through the rest of the index scoring nothing.
+	if apiDown {
+		return fmt.Errorf("perspective has stopped answering; re-run once it is back: %w", common.ErrCircuitOpen)
+	}
+	return nil
 }

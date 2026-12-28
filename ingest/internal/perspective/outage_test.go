@@ -96,3 +96,20 @@ func TestUnsupportedLanguagesAreNotAnOutage(t *testing.T) {
 		}
 	}
 }
+
+func TestBackfillStopsWhenTheAPIDoes(t *testing.T) {
+	server := scoringServer(t, func(_ string, w http.ResponseWriter) { w.WriteHeader(http.StatusGone) })
+	uris := make([]string, 9)
+	for i := range uris {
+		uris[i] = "at://did:plc:a/app.bsky.feed.post/" + strconv.Itoa(i)
+	}
+	es := &fakeES{pages: [][]string{uris, uris, uris, uris, uris, uris}}
+	_, err := Backfill(t.Context(), es.client(t), common.NewLogger(false),
+		testScorer(server.URL, 10000, QuotaWait), BackfillConfig{SourceIndex: "posts_recent", PageSize: 9}, false)
+	if !errors.Is(err, common.ErrCircuitOpen) {
+		t.Errorf("err = %v, want ErrCircuitOpen", err)
+	}
+	if es.pageIndex > 4 {
+		t.Errorf("scanned %d pages against a dead API", es.pageIndex)
+	}
+}

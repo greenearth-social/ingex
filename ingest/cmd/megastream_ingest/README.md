@@ -146,7 +146,7 @@ Each scorer's timestamp describes only its own outcome:
 | no `perspective_scored_at` | no answer from Perspective. `backfill_perspective` retries it |
 | `constructive_scored_at`, `constructive_scores` | DiD scored it |
 | `constructive_scored_at` only | no text to score |
-| no `constructive_scored_at` | no answer from DiD |
+| no `constructive_scored_at` | no answer from DiD. `backfill_did` retries it |
 
 A post that has text but no combined score got a full answer from neither. The
 api scores it live, unless `perspective_scored_at` is set.
@@ -358,6 +358,18 @@ It fails open like Perspective scoring, under the same time budget and with the
 same kind of pause (after 5 failed requests in a row, since each carries many
 posts), so either service can be down without holding ingest up. A post DiD did
 not answer for is indexed without its fields.
+
+To fill the gap an outage leaves, run `backfill_did` over it. The window is when
+the posts were indexed. Start with `--dry-run --max-posts 100`, and run
+`backfill_quality_index` afterwards to refresh the quality corpus:
+
+```bash
+go run ./cmd/backfill_did --since 2027-01-14T09:00:00Z --until 2027-01-14T11:30:00Z
+```
+
+It takes 10 texts/s of the shared limit (`--tps`), so a full day of posts takes
+about two days, stops if DiD stops answering, and can be re-run. It keeps
+combined scores that Perspective supplied.
 
 - `GE_DID_API_KEY` - API key (GSM secret `did-api-key-{env}`). Required, except with `--no-did` or `--dry-run`
 - `GE_DID_HOST` - API host override (default: `https://models.dignityindifference.org`); the devenv points this at its local stub
