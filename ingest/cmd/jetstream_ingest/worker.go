@@ -97,6 +97,8 @@ func esWorker(ctx context.Context, id int, batchChan <-chan batchJob, esClient *
 		success := true
 
 		// Handle tombstone and deletion batch
+		// Known bug, ingex#587: when BulkGetLikes finds no likes there are no
+		// tombstones, so deleteBatch is dropped too.
 		if len(job.tombstoneBatch) > 0 {
 			// Index tombstones FIRST (critical for data preservation)
 			if err := common.BulkIndexLikeTombstones(ctx, esClient, "like_tombstones", job.tombstoneBatch, dryRun, logger); err != nil {

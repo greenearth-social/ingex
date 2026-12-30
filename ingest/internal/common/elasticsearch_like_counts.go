@@ -18,6 +18,9 @@ type LikeIdentifier struct {
 }
 
 // BulkGetLikes fetches multiple like documents from Elasticsearch by at_uri with routing
+//
+// Known bug, ingex#587: when index is an alias of more than one index, every
+// document comes back as an error, which reads as "not found" here.
 func BulkGetLikes(ctx context.Context, client *elasticsearch.Client, index string, likeIDs []LikeIdentifier, logger *IngestLogger) (map[string]LikeDoc, error) {
 	if len(likeIDs) == 0 {
 		return make(map[string]LikeDoc), nil
@@ -153,6 +156,9 @@ func BulkUpdateLikeCounts(ctx context.Context, client *elasticsearch.Client, ind
 // returning the post-update like count of every document that was updated.
 // The counts come from the `get._source` the bulk request already asks for
 // (filtered to like_count), so this costs no extra round trip.
+//
+// Known bug, ingex#586: when index is an alias, only its current write index is
+// reached. Counts of posts in older indices stop changing.
 func BulkUpdateLikeCountsWithResults(ctx context.Context, client *elasticsearch.Client, index string, updates []LikeCountUpdate, dryRun bool, logger *IngestLogger) ([]LikeCountResult, error) {
 	if len(updates) == 0 {
 		return nil, nil

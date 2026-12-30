@@ -377,6 +377,7 @@ func runIngestion(ctx context.Context, config *common.Config, logger *common.Ing
 					count := indexDocuments(batchCtx, msgs, esClient, embedder, scorer, didScorer, dryRun, logger, "account deletion flush")
 					processedCount += count
 					// Check if a newer instance has started (every 1000 docs to avoid excessive GCS reads)
+					// Known bug, ingex#591: the count grows by a batch at a time, so it is rarely a multiple of 1000
 					if processedCount%1000 == 0 {
 						if stateManager.CheckForNewerInstance(myStartTime) {
 							logger.Info("Newer instance detected, exiting")
@@ -469,7 +470,7 @@ func runIngestion(ctx context.Context, config *common.Config, logger *common.Ing
 							logger.Metric("freshness_sec", freshness)
 							logger.Metric("freshness_sec_gauge", freshness)
 						}
-						if processedCount%1000 == 0 {
+						if processedCount%1000 == 0 { // Known bug, ingex#591: rarely true, see above
 							if stateManager.CheckForNewerInstance(myStartTime) {
 								logger.Info("Newer instance detected, exiting")
 								goto cleanup

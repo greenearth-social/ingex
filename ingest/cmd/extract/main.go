@@ -223,6 +223,8 @@ func runExport(ctx context.Context, config *common.Config, logger *common.Ingest
 			continue
 		}
 
+		// Known bug, ingex#592: a failed index is only logged, and the run still
+		// counts as a success and exits 0.
 		if exportErr != nil {
 			logger.Error("Failed to export index %s: %v", indexName, exportErr)
 			logger.Metric("extract.index_error_count", 1)
@@ -244,7 +246,7 @@ func runExportForPosts(ctx context.Context, esClient *elasticsearch.Client, logg
 	maxRecordsPerFile := config.ParquetMaxRecords
 	fetchSize := config.ExtractFetchSize
 
-	var fileNum = 1
+	var fileNum = 1 // Known bug, ingex#592: an empty run reports one file
 	var totalRecords int64 = 0
 	var afterCreatedAt, afterIndexedAt, afterAtURI string
 	var currentFileBatch []common.ExtractPost
@@ -327,7 +329,7 @@ func runExportForLikes(ctx context.Context, esClient *elasticsearch.Client, logg
 	maxRecordsPerFile := config.ParquetMaxRecords
 	fetchSize := config.ExtractFetchSize
 
-	var fileNum = 1
+	var fileNum = 1 // Known bug, ingex#592: an empty run reports one file
 	var totalRecords int64 = 0
 	var afterCreatedAt, afterIndexedAt, afterAtURI string
 	var currentFileBatch []common.ExtractLike
@@ -405,7 +407,7 @@ func runExportForHashtags(ctx context.Context, esClient *elasticsearch.Client, l
 	maxRecordsPerFile := config.ParquetMaxRecords
 	fetchSize := config.ExtractFetchSize
 
-	var fileNum = 1
+	var fileNum = 1 // Known bug, ingex#592: an empty run reports one file
 	var totalRecords int64 = 0
 	var afterHour string
 	var currentFileBatch []common.ExtractHashtag
@@ -581,6 +583,8 @@ func writeParquetFile[T any](ctx context.Context, basePath string, isGCS bool, g
 		parquetWriter := parquet.NewGenericWriter[T](gcsWriter)
 
 		// Write records in batch
+		// Known bug, ingex#592: the errors here and below close gcsClient, which
+		// the rest of the run still needs.
 		if _, err := parquetWriter.Write(records); err != nil {
 			if err := parquetWriter.Close(); err != nil {
 				logger.Error("Failed to close parquet writer: %v", err)

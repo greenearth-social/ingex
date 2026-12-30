@@ -199,6 +199,9 @@ func BulkIndexPostTombstones(ctx context.Context, client *elasticsearch.Client, 
 }
 
 // BulkDelete deletes a batch of documents from Elasticsearch by their IDs with routing
+//
+// Known bug, ingex#586: when index is an alias, only its current write index is
+// reached. Documents in older indices return 404, which is ignored below.
 func BulkDelete(ctx context.Context, client *elasticsearch.Client, index string, docs []DeleteDoc, dryRun bool, logger *IngestLogger) error {
 	if len(docs) == 0 {
 		return nil

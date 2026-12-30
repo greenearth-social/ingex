@@ -77,6 +77,7 @@ func ExtractHashtags(content, createdAt string) []HashtagUpdate {
 			// Start of a hashtag
 			if len(currentTag) > 0 {
 				// Save previous hashtag
+				// Known bug, ingex#218: not lowercased, unlike the others below
 				tag := string(currentTag)
 				if len(tag) > 0 {
 					hashtags[tag] = true
@@ -174,6 +175,8 @@ func BulkUpdateHashtagCounts(ctx context.Context, client *elasticsearch.Client, 
 				"hour":    update.Hour,
 				"count":   update.Count,
 			},
+			// Known bug, ingex#589: this also runs the script on a new document,
+			// so its first count is added twice.
 			"scripted_upsert": true,
 		}
 
@@ -252,6 +255,8 @@ func FetchHashtags(ctx context.Context, client *elasticsearch.Client, logger *In
 	}
 
 	// Sort by hour ascending for pagination
+	// Known bug, ingex#588: every hashtag of an hour ties, so the rest of the
+	// hour is skipped after a full page.
 	query["sort"] = []map[string]interface{}{
 		{"hour": map[string]string{"order": "asc"}},
 	}
