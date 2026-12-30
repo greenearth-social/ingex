@@ -38,7 +38,6 @@ go.work.sum
 .vscode/
 
 # Claude configurations
-claude.md
 .claude/
 
 ingest/extract

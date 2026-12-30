@@ -157,7 +157,7 @@ func qualityDocFromHit(hit Hit) (QualityPostDoc, bool) {
 //
 // Errors are returned rather than swallowed, but callers on the ingest hot path
 // should treat a failure as non-fatal: the quality corpus is a derived,
-// rebuildable view (see scripts/backfill_quality_index.py), and a missed
+// rebuildable view (see cmd/backfill_quality_index), and a missed
 // promotion costs one post's retrievability, not correctness of posts itself.
 func PromoteQualityPosts(
 	ctx context.Context,
@@ -223,10 +223,11 @@ func PromoteQualityPosts(
 
 // FetchPostsByAtURIs retrieves full post documents for the given at_uris.
 //
-// Embeddings come from docvalue_fields, not "fields" and not _source: the posts
-// template excludes "embeddings" from _source, and on this ES version "fields"
-// falls back to decompressing _source for dense_vector, so it silently returns
-// nothing (greenearth-social/api#325). Getting this wrong would produce a
+// Embeddings come from docvalue_fields, not "fields" and not _source: older
+// posts indices may exclude "embeddings" from _source (the template did until
+// ingex#444), and on this ES version "fields" falls back to decompressing
+// _source for dense_vector, so it silently returns nothing for those
+// (greenearth-social/api#325). Getting this wrong would produce a
 // quality index of documents with no search vector — an index that answers
 // every kNN query with nothing.
 func FetchPostsByAtURIs(

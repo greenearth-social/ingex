@@ -10,7 +10,7 @@ First, please join our discord and introduce yourself: https://discord.com/invit
 
 ## System Architecture
 
-For detailed architecture information, see [VPC_ARCHITECTURE.md](VPC_ARCHITECTURE.md).
+For the network layout, see [network/README.md](network/README.md).
 
 ### Data Ingestion
 
@@ -33,13 +33,19 @@ For detailed architecture information, see [VPC_ARCHITECTURE.md](VPC_ARCHITECTUR
 
 ### Repository Structure
 
-- `/ingest` - All code related to the Go-based ingestion service.
-- `/index` - All code related to the Elastic Search index and query service.
+- `/ingest` - The Go ingestion services and jobs, and the scripts that deploy them.
+- `/index` - The Elasticsearch cluster: Kubernetes manifests, index templates, snapshots and restore.
+- `/tools` - The reindex CLI (below) and debugging helpers.
+- `/network` - VPC setup for the GKE clusters.
+- `/training` - A script to manage GPU VMs for model training.
 
 ### Continuous Integration (Github Actions)
 
-- **Testing**: Go test suites on all PRs
-- **Quality Assurance**: Automated linting, formatting, and security checks
+[Go CI](.github/workflows/go-ci.yml) tests, lints and builds on PRs that change `ingest/`.
+A PR that changes only `index/` or `tools/` runs no checks
+([#593](https://github.com/greenearth-social/ingex/issues/593)), so run them yourself:
+the index templates are checked by `go test ./internal/common` in `ingest/`, and the
+reindex CLI by `pipenv run pytest` in `tools/`.
 
 ## Index Schema Migrations
 
@@ -189,7 +195,7 @@ The bucket is publicly readable and uses [Requester Pays](https://docs.cloud.goo
 
 Each post is also scored by a second model, Dignity in Difference's `keepmesane`, which reproduces the same attributes and covers languages Perspective does not. Its results are in `constructive_scores`, `constructive_model_id` and `constructive_scored_at`. Google shuts Perspective down on 31 December 2026, after which new posts have only these.
 
-`combined_perspective_score` is the score used for ranking. It is computed from Perspective's attributes when all of them are available and otherwise from the second model's; `combined_perspective_score_metadata.model_id` says which (`perspective`, or a version such as `keepmesane-v1`). A combined score without metadata is a Perspective result. The two models' scores are close but not identical, so check the source before comparing scores across posts, and check `language` too: the second model is much less reliable outside English, and ranking ignores its scores there. Each timestamp describes only its own scorer.
+`combined_perspective_score` is the score used for ranking. Posts indexed since late December 2026 ([#584](https://github.com/greenearth-social/ingex/pull/584)) have it only from the second model's attributes. Before that it came from Perspective's when all of them were available, and otherwise from the second model's. `combined_perspective_score_metadata.model_id` says which (`perspective`, or a version such as `keepmesane-v1`). A combined score without metadata is a Perspective result. The two models' scores are close but not identical, so check the source before comparing scores across posts, and check `language` too: the second model is much less reliable outside English, and ranking ignores its scores there. Each timestamp describes only its own scorer.
 
 Historical files can have different schemas, and overlapping exports can repeat records. When combining posts or replies across files, deduplicate by `at_uri`. See the [Parquet field definitions](ingest/internal/common/parquet.go) for the current schema.
 

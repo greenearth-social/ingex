@@ -6,7 +6,7 @@ import (
 	"os"
 )
 
-// IngestLogger implements the Logger interface with configurable output
+// IngestLogger writes plain-text log lines and records metrics
 type IngestLogger struct {
 	infoLogger      *log.Logger
 	errorLogger     *log.Logger

@@ -223,6 +223,8 @@ func runExport(ctx context.Context, config *common.Config, logger *common.Ingest
 			continue
 		}
 
+		// Known bug, ingex#592: a failed index is only logged, and the run still
+		// counts as a success and exits 0.
 		if exportErr != nil {
 			logger.Error("Failed to export index %s: %v", indexName, exportErr)
 			logger.Metric("extract.index_error_count", 1)
@@ -244,7 +246,7 @@ func runExportForPosts(ctx context.Context, esClient *elasticsearch.Client, logg
 	maxRecordsPerFile := config.ParquetMaxRecords
 	fetchSize := config.ExtractFetchSize
 
-	var fileNum = 1
+	var fileNum = 1 // Known bug, ingex#592: an empty run reports one file
 	var totalRecords int64 = 0
 	var afterCreatedAt, afterIndexedAt, afterAtURI string
 	var currentFileBatch []common.ExtractPost
@@ -327,7 +329,7 @@ func runExportForLikes(ctx context.Context, esClient *elasticsearch.Client, logg
 	maxRecordsPerFile := config.ParquetMaxRecords
 	fetchSize := config.ExtractFetchSize
 
-	var fileNum = 1
+	var fileNum = 1 // Known bug, ingex#592: an empty run reports one file
 	var totalRecords int64 = 0
 	var afterCreatedAt, afterIndexedAt, afterAtURI string
 	var currentFileBatch []common.ExtractLike
@@ -405,7 +407,7 @@ func runExportForHashtags(ctx context.Context, esClient *elasticsearch.Client, l
 	maxRecordsPerFile := config.ParquetMaxRecords
 	fetchSize := config.ExtractFetchSize
 
-	var fileNum = 1
+	var fileNum = 1 // Known bug, ingex#592: an empty run reports one file
 	var totalRecords int64 = 0
 	var afterHour string
 	var currentFileBatch []common.ExtractHashtag
@@ -566,28 +568,24 @@ func getIndexType(indexName string, logger *common.IngestLogger) IndexType {
 	return indexType
 }
 
-func writePostsParquetFile(ctx context.Context, basePath string, isGCS bool, gcsClient *storage.Client, gcsBucket, gcsPrefix, indexName string, posts []common.ExtractPost, logger *common.IngestLogger) error {
-	if len(posts) == 0 {
-		return fmt.Errorf("no posts to write")
-	}
-
-	// Use the last post's timestamp for the filename (posts are sorted by created_at)
-	lastPost := posts[len(posts)-1]
-	filename := generateFilename(indexName, lastPost.RecordCreatedAt, logger)
-
+// writeParquetFile writes records to filename, in GCS or under basePath. kind
+// names the records in the log lines: "" or a word with a trailing space.
+func writeParquetFile[T any](ctx context.Context, basePath string, isGCS bool, gcsClient *storage.Client, gcsBucket, gcsPrefix, filename, kind string, records []T, logger *common.IngestLogger) error {
 	if isGCS {
 		// Write to GCS using streaming parquet writer
 		fullPath := gcsPrefix + filename
-		logger.Debug("Writing %d records to: gs://%s/%s", len(posts), gcsBucket, fullPath)
+		logger.Debug("Writing %d %srecords to: gs://%s/%s", len(records), kind, gcsBucket, fullPath)
 
 		obj := gcsClient.Bucket(gcsBucket).Object(fullPath)
 		gcsWriter := obj.NewWriter(ctx)
 
 		// Use GenericWriter for streaming
-		parquetWriter := parquet.NewGenericWriter[common.ExtractPost](gcsWriter)
+		parquetWriter := parquet.NewGenericWriter[T](gcsWriter)
 
-		// Write posts in batch
-		if _, err := parquetWriter.Write(posts); err != nil {
+		// Write records in batch
+		// Known bug, ingex#592: the errors here and below close gcsClient, which
+		// the rest of the run still needs.
+		if _, err := parquetWriter.Write(records); err != nil {
 			if err := parquetWriter.Close(); err != nil {
 				logger.Error("Failed to close parquet writer: %v", err)
 			}
@@ -610,20 +608,32 @@ func writePostsParquetFile(ctx context.Context, basePath string, isGCS bool, gcs
 			return fmt.Errorf("failed to close GCS writer: %w", err)
 		}
 
-		logger.Debug("Successfully wrote %d records to gs://%s/%s", len(posts), gcsBucket, fullPath)
+		logger.Debug("Successfully wrote %d %srecords to gs://%s/%s", len(records), kind, gcsBucket, fullPath)
 	} else {
 		// Write to local file (existing logic)
 		fullPath := filepath.Join(basePath, filename)
-		logger.Debug("Writing %d records to: %s", len(posts), fullPath)
+		logger.Debug("Writing %d %srecords to: %s", len(records), kind, fullPath)
 
-		if err := parquet.WriteFile(fullPath, posts); err != nil {
+		if err := parquet.WriteFile(fullPath, records); err != nil {
 			return fmt.Errorf("failed to write parquet file: %w", err)
 		}
 
-		logger.Debug("Successfully wrote %d records to %s", len(posts), fullPath)
+		logger.Debug("Successfully wrote %d %srecords to %s", len(records), kind, fullPath)
 	}
 
 	return nil
+}
+
+func writePostsParquetFile(ctx context.Context, basePath string, isGCS bool, gcsClient *storage.Client, gcsBucket, gcsPrefix, indexName string, posts []common.ExtractPost, logger *common.IngestLogger) error {
+	if len(posts) == 0 {
+		return fmt.Errorf("no posts to write")
+	}
+
+	// Use the last post's timestamp for the filename (posts are sorted by created_at)
+	lastPost := posts[len(posts)-1]
+	filename := generateFilename(indexName, lastPost.RecordCreatedAt, logger)
+
+	return writeParquetFile(ctx, basePath, isGCS, gcsClient, gcsBucket, gcsPrefix, filename, "", posts, logger)
 }
 
 func writeLikesParquetFile(ctx context.Context, basePath string, isGCS bool, gcsClient *storage.Client, gcsBucket, gcsPrefix, indexName string, likes []common.ExtractLike, logger *common.IngestLogger) error {
@@ -634,55 +644,7 @@ func writeLikesParquetFile(ctx context.Context, basePath string, isGCS bool, gcs
 	lastLike := likes[len(likes)-1]
 	filename := generateFilename(indexName, lastLike.RecordCreatedAt, logger)
 
-	if isGCS {
-		// Write to GCS using streaming parquet writer
-		fullPath := gcsPrefix + filename
-		logger.Debug("Writing %d like records to: gs://%s/%s", len(likes), gcsBucket, fullPath)
-
-		obj := gcsClient.Bucket(gcsBucket).Object(fullPath)
-		gcsWriter := obj.NewWriter(ctx)
-
-		// Use GenericWriter for streaming
-		parquetWriter := parquet.NewGenericWriter[common.ExtractLike](gcsWriter)
-
-		// Write likes in batch
-		if _, err := parquetWriter.Write(likes); err != nil {
-			if err := parquetWriter.Close(); err != nil {
-				logger.Error("Failed to close parquet writer: %v", err)
-			}
-			if err := gcsClient.Close(); err != nil {
-				logger.Error("Failed to close GSC writer: %v", err)
-			}
-			return fmt.Errorf("failed to write parquet data: %w", err)
-		}
-
-		// Close parquet writer (writes footer)
-		if err := parquetWriter.Close(); err != nil {
-			if err := gcsClient.Close(); err != nil {
-				logger.Error("Failed to close GSC writer: %v", err)
-			}
-			return fmt.Errorf("failed to close parquet writer: %w", err)
-		}
-
-		// Close GCS writer (finalizes upload)
-		if err := gcsWriter.Close(); err != nil {
-			return fmt.Errorf("failed to close GCS writer: %w", err)
-		}
-
-		logger.Debug("Successfully wrote %d like records to gs://%s/%s", len(likes), gcsBucket, fullPath)
-	} else {
-		// Write to local file (existing logic)
-		fullPath := filepath.Join(basePath, filename)
-		logger.Debug("Writing %d like records to: %s", len(likes), fullPath)
-
-		if err := parquet.WriteFile(fullPath, likes); err != nil {
-			return fmt.Errorf("failed to write parquet file: %w", err)
-		}
-
-		logger.Debug("Successfully wrote %d like records to %s", len(likes), fullPath)
-	}
-
-	return nil
+	return writeParquetFile(ctx, basePath, isGCS, gcsClient, gcsBucket, gcsPrefix, filename, "like ", likes, logger)
 }
 
 func runExportForPostInferences(ctx context.Context, esClient *elasticsearch.Client, logger *common.IngestLogger,
@@ -739,49 +701,7 @@ func writeInferencesParquetFile(ctx context.Context, basePath string, isGCS bool
 
 	filename := fmt.Sprintf("bsky_inferences_%s.parquet", time.Now().UTC().Format("20060102_150405"))
 
-	if isGCS {
-		fullPath := gcsPrefix + filename
-		logger.Debug("Writing %d inference records to: gs://%s/%s", len(inferences), gcsBucket, fullPath)
-
-		obj := gcsClient.Bucket(gcsBucket).Object(fullPath)
-		gcsWriter := obj.NewWriter(ctx)
-
-		parquetWriter := parquet.NewGenericWriter[common.ExtractInference](gcsWriter)
-
-		if _, err := parquetWriter.Write(inferences); err != nil {
-			if err := parquetWriter.Close(); err != nil {
-				logger.Error("Failed to close parquet writer: %v", err)
-			}
-			if err := gcsClient.Close(); err != nil {
-				logger.Error("Failed to close GSC writer: %v", err)
-			}
-			return fmt.Errorf("failed to write parquet data: %w", err)
-		}
-
-		if err := parquetWriter.Close(); err != nil {
-			if err := gcsClient.Close(); err != nil {
-				logger.Error("Failed to close GSC writer: %v", err)
-			}
-			return fmt.Errorf("failed to close parquet writer: %w", err)
-		}
-
-		if err := gcsWriter.Close(); err != nil {
-			return fmt.Errorf("failed to close GCS writer: %w", err)
-		}
-
-		logger.Debug("Successfully wrote %d inference records to gs://%s/%s", len(inferences), gcsBucket, fullPath)
-	} else {
-		fullPath := filepath.Join(basePath, filename)
-		logger.Debug("Writing %d inference records to: %s", len(inferences), fullPath)
-
-		if err := parquet.WriteFile(fullPath, inferences); err != nil {
-			return fmt.Errorf("failed to write parquet file: %w", err)
-		}
-
-		logger.Debug("Successfully wrote %d inference records to %s", len(inferences), fullPath)
-	}
-
-	return nil
+	return writeParquetFile(ctx, basePath, isGCS, gcsClient, gcsBucket, gcsPrefix, filename, "inference ", inferences, logger)
 }
 
 func writeHashtagsParquetFile(ctx context.Context, basePath string, isGCS bool, gcsClient *storage.Client, gcsBucket, gcsPrefix, indexName string, hashtags []common.ExtractHashtag, logger *common.IngestLogger) error {
@@ -792,53 +712,5 @@ func writeHashtagsParquetFile(ctx context.Context, basePath string, isGCS bool, 
 	lastHashtag := hashtags[len(hashtags)-1]
 	filename := generateFilename(indexName, lastHashtag.Hour, logger)
 
-	if isGCS {
-		// Write to GCS using streaming parquet writer
-		fullPath := gcsPrefix + filename
-		logger.Debug("Writing %d hashtag records to: gs://%s/%s", len(hashtags), gcsBucket, fullPath)
-
-		obj := gcsClient.Bucket(gcsBucket).Object(fullPath)
-		gcsWriter := obj.NewWriter(ctx)
-
-		// Use GenericWriter for streaming
-		parquetWriter := parquet.NewGenericWriter[common.ExtractHashtag](gcsWriter)
-
-		// Write hashtags in batch
-		if _, err := parquetWriter.Write(hashtags); err != nil {
-			if err := parquetWriter.Close(); err != nil {
-				logger.Error("Failed to close parquet writer: %v", err)
-			}
-			if err := gcsClient.Close(); err != nil {
-				logger.Error("Failed to close GSC writer: %v", err)
-			}
-			return fmt.Errorf("failed to write parquet data: %w", err)
-		}
-
-		// Close parquet writer (writes footer)
-		if err := parquetWriter.Close(); err != nil {
-			if err := gcsClient.Close(); err != nil {
-				logger.Error("Failed to close GSC writer: %v", err)
-			}
-			return fmt.Errorf("failed to close parquet writer: %w", err)
-		}
-
-		// Close GCS writer (finalizes upload)
-		if err := gcsWriter.Close(); err != nil {
-			return fmt.Errorf("failed to close GCS writer: %w", err)
-		}
-
-		logger.Debug("Successfully wrote %d hashtag records to gs://%s/%s", len(hashtags), gcsBucket, fullPath)
-	} else {
-		// Write to local file (existing logic)
-		fullPath := filepath.Join(basePath, filename)
-		logger.Debug("Writing %d hashtag records to: %s", len(hashtags), fullPath)
-
-		if err := parquet.WriteFile(fullPath, hashtags); err != nil {
-			return fmt.Errorf("failed to write parquet file: %w", err)
-		}
-
-		logger.Debug("Successfully wrote %d hashtag records to %s", len(hashtags), fullPath)
-	}
-
-	return nil
+	return writeParquetFile(ctx, basePath, isGCS, gcsClient, gcsBucket, gcsPrefix, filename, "hashtag ", hashtags, logger)
 }

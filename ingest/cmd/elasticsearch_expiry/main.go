@@ -117,82 +117,23 @@ func runExpiry(ctx context.Context, config *common.Config, logger *common.Ingest
 		return fmt.Errorf("failed to create Elasticsearch client: %w", err)
 	}
 
-	// Calculate the cutoff date using hours
+	// This cutoff is only logged: hashtags, the one collection left, have their own
+	// below. The health message is about retentionHours too.
 	cutoffDate := time.Now().UTC().Add(-time.Duration(retentionHours) * time.Hour)
 	logger.Info("Deleting documents older than: %s", cutoffDate.Format(time.RFC3339))
-
-	// Initialize the expiry service
-	expiryConfig := elasticsearch_expiry.Config{
-		CutoffDate: cutoffDate,
-		DryRun:     dryRun,
-	}
-
-	expiryService := elasticsearch_expiry.NewService(esClient, expiryConfig, logger)
 
 	// Mark service as healthy once we've successfully initialized
 	healthServer.SetHealthy(true, fmt.Sprintf("Expiring documents older than %d hours (%.1f days)", retentionHours, float64(retentionHours)/24.0))
 
 	// posts, likes, post_tombstones, and like_tombstones are now managed by ILM
 	// (delete-only policy). The expiry service only handles hashtags.
-	collections := []elasticsearch_expiry.Collection{}
-
-	// Add hashtags collection with separate retention
 	hashtagCutoffDate := time.Now().UTC().Add(-time.Duration(hashtagRetentionHours) * time.Hour)
 	logger.Info("Hashtags: deleting records older than: %s (retention: %d hours / %.1f days)",
 		hashtagCutoffDate.Format(time.RFC3339), hashtagRetentionHours, float64(hashtagRetentionHours)/24.0)
 
-	// Process each collection with graceful shutdown handling
 	totalDeleted := 0
-	for _, collection := range collections {
-		// Check if shutdown was requested before processing each collection
-		select {
-		case <-ctx.Done():
-			logger.Info("Shutdown requested, stopping expiry process")
-			return ctx.Err()
-		default:
-		}
 
-		// Create a separate context for delete operations with graceful timeout
-		deleteCtx, deleteCancel := context.WithCancel(context.Background())
-
-		// Monitor for shutdown signal and provide graceful timeout for in-flight operations
-		go func() {
-			<-ctx.Done()
-			logger.Info("Shutdown requested, allowing %v for collection %s to complete...", graceTimeout, collection.IndexAlias)
-
-			// Give in-flight operations time to complete gracefully
-			timer := time.NewTimer(graceTimeout)
-			defer timer.Stop()
-
-			<-timer.C
-			logger.Info("Grace timeout expired for collection %s, cancelling operations", collection.IndexAlias)
-			deleteCancel()
-		}()
-
-		logger.Info("Processing collection: %s (date field: %s)", collection.IndexAlias, collection.DateField)
-		logger.Metric("expiry.collection_attempted_count", 1)
-
-		deletedCount, err := expiryService.ExpireCollection(deleteCtx, collection)
-		deleteCancel() // Clean up the context
-
-		if err != nil {
-			logger.Metric("expiry.collection_error_count", 1)
-			return fmt.Errorf("failed to expire collection %s: %w", collection.IndexAlias, err)
-		}
-
-		logger.Metric("expiry.collection_success_count", 1)
-		logger.Metric("expiry.deleted_count", float64(deletedCount))
-		totalDeleted += deletedCount
-		logger.Info("Processed %s: %d documents %s", collection.IndexAlias, deletedCount,
-			func() string {
-				if dryRun {
-					return "would be deleted"
-				}
-				return "deleted"
-			}())
-	}
-
-	// Process hashtags separately with different cutoff date
+	// Check if shutdown was requested before processing
 	select {
 	case <-ctx.Done():
 		logger.Info("Shutdown requested, skipping hashtags expiry")
@@ -213,7 +154,6 @@ func runExpiry(ctx context.Context, config *common.Config, logger *common.Ingest
 
 	logger.Info("Processing collection: hashtags (date field: hour)")
 	logger.Metric("expiry.collection_attempted_count", 1)
-	// Create a separate expiry service instance for hashtags with different cutoff
 	hashtagExpiryConfig := elasticsearch_expiry.Config{
 		CutoffDate: hashtagCutoffDate,
 		DryRun:     dryRun,

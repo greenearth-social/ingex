@@ -99,11 +99,6 @@ func (sm *StateManager) Close() error {
 	return nil
 }
 
-// LoadState loads the processing state from the state file
-func (sm *StateManager) LoadState() error {
-	return sm.LoadStateContext(context.Background())
-}
-
 // LoadStateContext loads the cursor while allowing GCS reads to be cancelled.
 func (sm *StateManager) LoadStateContext(ctx context.Context) error {
 	sm.mu.Lock()

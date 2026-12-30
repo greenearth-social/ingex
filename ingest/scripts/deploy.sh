@@ -593,35 +593,14 @@ deploy_expiry_job() {
     # This replaces the deploy notification's EXIT trap, so chain it.
     trap "deploy_notify_finish; rm -rf $temp_dir" EXIT
 
-    # Copy the necessary files for building just this binary
+    # Copy the necessary files for building just this binary. Only the command's
+    # main.go is copied, so it must stay a single file. CI does not run this
+    # build, so a second file would only fail at deploy time (ingex#593).
     cp go.mod go.sum "$temp_dir/"
     cp -r internal "$temp_dir/"
     mkdir -p "$temp_dir/cmd/elasticsearch_expiry"
     cp cmd/elasticsearch_expiry/main.go "$temp_dir/cmd/elasticsearch_expiry/"
 
-    # Create a simple main.go at the root that imports the cmd package
-    cat > "$temp_dir/main.go" << 'EOF'
-package main
-
-import "github.com/greenearth/ingest/cmd/elasticsearch_expiry"
-
-func main() {
-    // This file exists to make buildpacks happy
-    // The actual main is in cmd/elasticsearch_expiry
-}
-EOF
-
-    # Replace the main.go with a redirect
-    cat > "$temp_dir/main.go" << 'EOF'
-// Build tag to use the cmd/elasticsearch_expiry as main
-package main
-
-import (
-    _ "github.com/greenearth/ingest/cmd/elasticsearch_expiry"
-)
-EOF
-
-    # Actually, simpler: just copy the main.go content to root
     cp cmd/elasticsearch_expiry/main.go "$temp_dir/"
 
     log_info "Deploying elasticsearch-expiry job with buildpacks..."
@@ -677,6 +656,7 @@ deploy_extract_job() {
     cp go.mod go.sum "$temp_dir/"
     cp -r internal "$temp_dir/"
     mkdir -p "$temp_dir/cmd/extract"
+    # Only main.go is copied, so the command must stay a single file (see deploy_expiry_job)
     cp cmd/extract/main.go "$temp_dir/cmd/extract/"
     cp cmd/extract/main.go "$temp_dir/"
 

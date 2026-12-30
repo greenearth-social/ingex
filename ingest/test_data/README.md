@@ -4,13 +4,13 @@ This directory contains sample data files for development and testing purposes. 
 
 ## Megastream Archive Files
 
-Megastream data is stored as timestamped ZIP files containing SQLite databases with BlueSky post data. Each archive file follows the naming convention:
+Three samples are in `megastream/`. Megastream data is stored as timestamped ZIP files containing SQLite databases with BlueSky post data. Each archive file follows the naming convention:
 
 ```text
-megastream_YYYYMMDD_HHMMSS.zip
+mega_jetstream_YYYYMMDD_HHMMSS.db.zip
 ```
 
-For example: `megastream_20241217_143022.zip`
+For example: `mega_jetstream_20251218_000955.db.zip`
 
 **Note:** Despite the `.zip` extension, some files may actually be uncompressed SQLite database files rather than ZIP archives. The ingestion service handles both formats automatically.
 
@@ -59,9 +59,13 @@ If you don't have S3 permissions, ask a team member who does to download and sha
 Once you have a sample archive in this directory, you can use it with the `megastream_ingest` service:
 
 ```bash
-# Set the local directory as the source
-export GE_LOCAL_SQLITE_DB_PATH="./test_data"
+# Use a copy: the service deletes each file it has processed, even with --dry-run
+cp -r test_data/megastream /tmp/megastream
+export GE_LOCAL_SQLITE_DB_PATH=/tmp/megastream
 
-# Run the ingest service in "once" mode
-./bin/megastream_ingest --source=local --mode=once
+# Process the newest file without writing to Elasticsearch, which must still be
+# reachable. Files older than the saved cursor
+# (or than now, if there is none) are skipped without --startup-with-last-file.
+export GE_ELASTICSEARCH_URL="https://localhost:9200"
+go run ./cmd/megastream_ingest --source=local --mode=once --dry-run --skip-tls-verify --startup-with-last-file
 ```

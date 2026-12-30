@@ -21,12 +21,12 @@ Export data from Elasticsearch to Parquet files for analysis and archival.
 ## Environment Variables
 
 - `GE_ELASTICSEARCH_URL`: ES cluster URL (required)
-- `GE_ELASTICSEARCH_API_KEY`: ES API key (optional, recommended for production)
+- `GE_ELASTICSEARCH_API_KEY`: ES API key (needed for any cluster with security on)
 - `GE_ELASTICSEARCH_TLS_SKIP_VERIFY`: Skip TLS verification (default: false)
 - `GE_PARQUET_DESTINATION`: Output destination - supports local paths (./output) or GCS paths (gs://bucket/path)
-- `GE_PARQUET_MAX_RECORDS`: Default max records per file (default: 100000)
-- `GE_EXTRACT_FETCH_SIZE`: Default fetch size (default: 1000)
-- `GE_EXTRACT_INDICES`: Comma-separated list of indices to export (default: "posts"). Supported values: `posts`, `replies`, `likes`, `hashtags`
+- `GE_PARQUET_MAX_RECORDS`: Max records per file; 0 puts everything in one file (default: 100000)
+- `GE_EXTRACT_FETCH_SIZE`: Documents per Elasticsearch request (default: 1000)
+- `GE_EXTRACT_INDICES`: Comma-separated list of indices to export (default: "posts"). The name decides the format: it must contain `replies`, `post`, `like` or `hashtag`
 - `GE_LOGGING_ENABLED`: Enable logging (default: true)
 
 ## Examples
@@ -103,12 +103,13 @@ The command exports data to Parquet files with timestamp-based naming:
 - `bsky_posts_20251012_120823.parquet`
 - `bsky_replies_20251012_120823.parquet` (for replies index)
 - `bsky_likes_20251012_150430.parquet` (for likes index)
+- `bsky_hashtags_20251012_150430.parquet` (for hashtags index)
 - `bsky_inferences_20251012_150430.parquet` (automatically alongside posts, unless `--skip-inferences` is set)
 - etc.
 
 The timestamp in the filename reflects the `record_created_at` of the most recent post in the file (posts are sorted chronologically). Inferences are exported as a byproduct of post exports, keyed by the at_uris of the exported posts.
 
-Each file contains up to `max-records` posts (or all remaining posts if `max-records` is 0).
+Each file contains up to `GE_PARQUET_MAX_RECORDS` records (or all of them if that is 0).
 
 ### Parquet Schema
 
@@ -125,11 +126,31 @@ Each file contains up to `max-records` posts (or all remaining posts if `max-rec
 - `reply_parent_uri`: Parent post URI (if in thread)
 - `reply_root_uri`: Root post URI (if in thread)
 - `embeddings`: Map of exported model names to base85-encoded embeddings (if available)
+- `perspective_scores`, `perspective_scored_at`: Raw Perspective attribute scores, and when they were made
+- `constructive_scores`, `constructive_model_id`, `constructive_scored_at`: The same from the DiD model
+- `combined_perspective_score`, `combined_perspective_score_metadata`: The score used for ranking, and which model it came from
+- `language`: Language ingest detected (ISO 639-1, or `und`)
+
+The score and language columns are optional, and empty for replies. See the
+[megastream_ingest README](../megastream_ingest/README.md#environment-variables) for what they mean.
 
 The media flags preserve both `true` and `false`; a flag absent from the ES document
 exports as `false`. These columns are included in newly generated local and GCS
 files. Existing Parquet files are not rewritten and may lack these columns, so
 readers using the flags across historical files must handle the older schema.
+
+**Likes** (`bsky_likes_*.parquet`):
+
+- `did`: DID of the account that liked
+- `subject_uri`: AT-URI of the liked post
+- `inserted_at`: Timestamp when indexed in Elasticsearch
+- `record_created_at`: Like creation timestamp
+
+**Hashtags** (`bsky_hashtags_*.parquet`):
+
+- `hashtag`: The hashtag
+- `hour`: The hour counted
+- `count`: Uses in that hour
 
 **Inferences** (`bsky_inferences_*.parquet`):
 - `at_uri`: AT-URI of the post
@@ -146,8 +167,11 @@ readers using the flags across historical files must handle the older schema.
 
 ## Building
 
+`main.go` must stay the command's only file, because the deploy script copies nothing
+else ([#593](https://github.com/greenearth-social/ingex/issues/593)).
+
 ```bash
-cd /Users/max/Projects/greenearth/ingex/ingest
+# From the ingest directory
 go build -o bin/extract ./cmd/extract
 ```
 
@@ -156,5 +180,5 @@ go build -o bin/extract ./cmd/extract
 Run in dry-run mode to test without writing files:
 
 ```bash
-./bin/extract --dry-run --fetch-size 10
+GE_EXTRACT_FETCH_SIZE=10 ./bin/extract --dry-run --window-size-min 60 --output-path ./test_output
 ```

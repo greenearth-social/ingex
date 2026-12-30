@@ -1,17 +1,17 @@
 # Elasticsearch Expiry Service
 
-A Go service for automatically expiring (deleting) old documents from Elasticsearch collections. Designed to run as a scheduled task on GCP.
+A job that deletes old hashtag counts from Elasticsearch. It runs on a schedule in GCP.
 
 ## Collections Processed
 
-The service automatically processes these collections:
+The job processes one collection:
 
 | Collection | Index Alias  | Date Field | Description             |
 |------------|--------------|------------|-------------------------|
 | Hashtags   | `hashtags`   | `hour`     | Per-hour hashtag counts |
 
-Posts, likes, and tombstones are expired by ILM delete-only policies, not by
-this job.
+Everything else (posts, replies, likes, tombstones, inferences) is deleted by ILM
+policies, not by this job.
 
 ### Transient failures
 
@@ -40,7 +40,9 @@ Configuration is done through environment variables:
 
 - `--dry-run` - Run in dry-run mode (show what would be deleted without actually deleting)
 - `--skip-tls-verify` - Skip TLS certificate verification (use for local development only)
-- `--retention-hours` - Number of hours to retain data (default: `1440` hours = 60 days)
+- `--hashtag-retention-hours` - Number of hours to retain hashtags (default: `0`, use `--retention-hours`)
+- `--retention-hours` - Retention when `--hashtag-retention-hours` is not set (default: `1440` hours = 60 days). The log and the health check still print it either way
+- `--debug` - Enable debug logging
 
 ## Required Elasticsearch Permissions
 
@@ -50,7 +52,7 @@ The API key needs the following permissions:
 {
   "indices": [
     {
-      "names": ["posts", "posts_v1", "likes", "likes_v1", "post_tombstones", "post_tombstones_v1"],
+      "names": ["hashtags", "hashtags_v1"],
       "privileges": ["read", "delete"]
     }
   ]
@@ -87,7 +89,7 @@ kubectl port-forward service/greenearth-es-http 9200 -n greenearth-local &
 # Get elastic password
 ELASTIC_PASSWORD=$(kubectl get secret greenearth-es-elastic-user -n greenearth-local -o go-template='{{.data.elastic | base64decode}}')
 
-# Create API key (same as used by other ingest commands)
+# Create API key
 curl -k -X POST "https://localhost:9200/_security/api_key" \
   -u "elastic:$ELASTIC_PASSWORD" \
   -H "Content-Type: application/json" \
@@ -97,7 +99,7 @@ curl -k -X POST "https://localhost:9200/_security/api_key" \
       "expiry_role": {
         "indices": [
           {
-            "names": ["posts", "posts_v1", "likes", "likes_v1", "post_tombstones", "post_tombstones_v1"],
+            "names": ["hashtags", "hashtags_v1"],
             "privileges": ["read", "delete"]
           }
         ]
@@ -112,7 +114,7 @@ curl -k -X POST "https://localhost:9200/_security/api_key" \
 
 ```bash
 # Build the service
-cd /Users/raindrift/src/ingex/ingest
+# From the ingest directory
 go build -o bin/elasticsearch_expiry ./cmd/elasticsearch_expiry
 
 # Test with dry-run (safe to run, won't delete anything)
@@ -123,7 +125,7 @@ export GE_LOGGING_ENABLED="true"
 ./bin/elasticsearch_expiry --dry-run --skip-tls-verify
 
 # Run with custom retention (720 hours = 30 days instead of default 1440 hours)
-./bin/elasticsearch_expiry --dry-run --retention-hours 720
+./bin/elasticsearch_expiry --dry-run --hashtag-retention-hours 720
 ```
 
 ### Production Usage
@@ -145,7 +147,7 @@ export GE_LOGGING_ENABLED="true"
 If you see authentication or permission errors:
 
 1. Verify the `GE_ELASTICSEARCH_API_KEY` is correctly set
-2. Ensure the API key has `read` and `delete` permissions on all relevant indices
+2. Ensure the API key has `read` and `delete` permissions on `hashtags`
 3. Check that the Elasticsearch cluster is accessible from your deployment environment
 
 ### Performance Issues
@@ -162,6 +164,6 @@ If the expiry process is too slow or overwhelming your cluster:
 If the service runs but doesn't delete anything:
 
 1. Run with `--dry-run` to see what would be deleted
-2. Check the retention period with `--retention-hours`
-3. Verify the date fields in your indices match the expected format (ISO8601)
-4. Enable debug logging and check the search queries being executed
+2. Check the retention period with `--hashtag-retention-hours`
+3. Verify that the `hour` field holds ISO8601 dates
+4. Enable debug logging (`--debug`) and check the search queries being executed

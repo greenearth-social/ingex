@@ -24,46 +24,52 @@ Each command is optimized for its specific data source and use case.
 ## Architecture
 
 ```text
-Data Sources:
-  - Megastream SQLite → megastream_ingest → Elasticsearch (posts + tombstones)
-  - Jetstream WebSocket → jetstream_ingest → Elasticsearch (likes)
+Megastream SQLite (S3)   → megastream_ingest → Elasticsearch: posts, replies, tombstones, inferences, hashtags
+Jetstream WebSocket      → jetstream_ingest  → Elasticsearch: likes, like tombstones, like counts, quality corpus
+                                             → Firestore: follow changes, stale like histories
+Elasticsearch            → extract           → Parquet files in GCS
+Elasticsearch (hashtags) → elasticsearch_expiry
 ```
 
 ### Project Structure
 
 ```text
 ingest/
-├── cmd/
-│   ├── elasticsearch_expiry/       # Elasticsearch data expiry job
-│   │   ├── main.go                 # CLI and orchestration
-│   │   └── README.md               # Expiry-specific documentation
-│   ├── megastream_ingest/          # Megastream SQLite ingestion
-│   │   ├── main.go                 # CLI and orchestration
-│   │   └── README.md               # Megastream-specific documentation
-│   └── jetstream_ingest/           # Jetstream WebSocket ingestion
-│       ├── main.go                 # CLI and orchestration
-│       └── README.md               # Jetstream-specific documentation
+├── cmd/                            # One directory per command
+│   ├── megastream_ingest/          # Service: posts from Megastream SQLite files
+│   ├── jetstream_ingest/           # Service: likes and follows from the Jetstream WebSocket
+│   ├── extract/                    # Job: Elasticsearch to Parquet. Must stay a single main.go
+│   ├── elasticsearch_expiry/       # Job: deletes old hashtags. Must stay a single main.go
+│   ├── backfill_did/               # One-off: score posts that have no DiD result
+│   ├── backfill_perspective/       # One-off: score posts that have no Perspective result
+│   └── backfill_quality_index/     # One-off: seed the quality corpus from posts
 ├── internal/
-│   ├── common/                     # Shared libraries (reusable across services)
+│   ├── common/                     # Shared by all commands
 │   │   ├── config.go               # Environment-based configuration
-│   │   ├── elasticsearch.go        # ES client and bulk operations
-│   │   ├── interfaces.go           # Common interfaces
+│   │   ├── elasticsearch_*.go      # ES client, document types, bulk writes, searches, index naming
+│   │   ├── megastream_message.go   # Megastream message parsing
 │   │   ├── jetstream_message.go    # Jetstream message parsing
-│   │   ├── logger.go               # Structured logging
-│   │   ├── message.go              # MegaStream message parsing
-│   │   └── state.go                # File processing state management
-│   ├── elasticsearch_expiry/       # Expiry-specific implementations
-│   │   └── service.go              # Expiry logic
-│   ├── megastream_ingest/          # MegaStream-specific implementations
-│   │   └── spooler.go              # Local and S3 file discovery/processing
-│   └── jetstream_ingest/           # Jetstream-specific implementations
-│       └── client.go               # WebSocket client
+│   │   ├── parquet.go              # Parquet schemas
+│   │   ├── state.go                # Cursor state, in a local file or GCS
+│   │   ├── health.go               # Health endpoint
+│   │   └── logger.go, otel_metrics.go
+│   ├── megastream_ingest/          # Local and S3 file discovery and reading
+│   ├── jetstream_ingest/           # WebSocket client, lease, rate limiter, Firestore writers
+│   ├── elasticsearch_expiry/       # Expiry logic
+│   ├── inference/                  # Post-tower embeddings from inference-service
+│   ├── did/                        # Dignity in Difference scoring
+│   ├── perspective/                # Perspective scoring
+│   ├── language/                   # Language detection
+│   └── embeddings/                 # Embedding encoding for Parquet
 ├── scripts/
 │   ├── deploy.sh                                      # Deployment automation
+│   ├── rollback.sh                                    # Roll back services and jobs
 │   ├── jetstream_health.py                            # Post-deploy health check for jetstream-ingest
 │   ├── gcp_setup.sh                                   # GCP environment setup
 │   ├── ingestctl.sh                                   # Control script for ingest services
-│   ├── k8s_recreate_api_key.sh                        # Recreate Elasticsearch API key
+│   ├── backfill_extract.sh                            # Re-run the extract job over a past time range
+│   ├── k8s_recreate_api_keys.sh                       # Recreate the Elasticsearch API keys
+│   ├── k8s_check_disk_usage.sh                        # Elasticsearch disk usage
 │   ├── k8s_delete_es_data_via_api.sh                  # Delete ES data via API (safe)
 │   ├── k8s_delete_es_data_filesystem_emergency.sh     # Delete ES data from filesystem (emergency only)
 │   ├── fix_es_readonly.sh                             # Fix ES read-only blocks
@@ -84,7 +90,7 @@ ingest/
 
 - **Message Parsers**: Transform raw data to structured messages (MegaStream, Jetstream)
 - **Elasticsearch Client**: Handles indexing with bulk operations for all document types
-- **State Manager**: Tracks processed files to avoid duplicates (megastream_ingest)
+- **State Manager**: Saves the cursor each service resumes from
 - **Configuration**: Environment-based config with validation
 - **Logger**: Structured logging with configurable output
 
@@ -97,7 +103,7 @@ ingest/
 
 ### Prerequisites
 
-- Go 1.21+
+- Go 1.27 (see `go.mod`)
 - Access to Elasticsearch cluster (see [../index/README.md](../index/README.md) for local setup)
 
 ### Quick Start
@@ -124,6 +130,8 @@ See individual command READMEs for detailed usage:
 
 - [megastream_ingest documentation](cmd/megastream_ingest/README.md)
 - [jetstream_ingest documentation](cmd/jetstream_ingest/README.md)
+- [extract documentation](cmd/extract/README.md)
+- [elasticsearch_expiry documentation](cmd/elasticsearch_expiry/README.md)
 
 The labeler and megastream analysis scripts under `scripts/` are reference
 implementations for
@@ -181,6 +189,7 @@ curl -k -X POST "https://localhost:9200/_security/api_key" \
           {
             "names": [
               "posts-*", "post-tombstones-*",
+              "replies-*", "reply-tombstones-*",
               "likes-*", "like-tombstones-*",
               "inferences-*", "hashtags_v1*"
             ],
@@ -189,6 +198,7 @@ curl -k -X POST "https://localhost:9200/_security/api_key" \
           {
             "names": [
               "posts", "post_tombstones",
+              "replies", "reply_tombstones",
               "likes", "like_tombstones",
               "inferences", "hashtags"
             ],
@@ -218,7 +228,7 @@ Use the `encoded` value from the response.
 
 - `GE_LOGGING_ENABLED` - Enable/disable logging (default: true)
 - `GE_SPOOL_INTERVAL_SEC` - Polling interval in seconds for spool mode (default: 60)
-- `SPOOL_STATE_FILE` - Path to state file for tracking processed files (default: ".processed_files.json")
+- `GE_MEGASTREAM_STATE_FILE` - Path to the state file that holds the cursor, local or `gs://` (default: ".megastream_state.json")
 
 ### Local Testing
 
@@ -247,7 +257,10 @@ export GE_ELASTICSEARCH_API_KEY="asdvnasdfdsa=="
 
 ## Deployment
 
-See `./scripts/gc_setup.sh` and `./scripts/deploy.sh`
+See `./scripts/gcp_setup.sh` and `./scripts/deploy.sh`.
+
+The extract and expiry jobs are built from a copy of `go.mod`, `internal/` and their
+`main.go` alone. A second file in either command would pass CI and break the deploy.
 
 ### Git sha traceability
 
@@ -424,9 +437,13 @@ This enables real-time linting in the editor using the project's `.golangci.yml`
 
 The project uses GitHub Actions for continuous integration:
 
-- **Tests**: Runs on push/PR with race detector and coverage
+- **Tests**: `go vet` and `go test -race`
 - **Linting**: golangci-lint with static analysis
-- **Build**: Validates both binaries compile successfully
+- **Build**: `jetstream_ingest` and `megastream_ingest`
+
+It runs only when something under `ingest/` changes. One test here also checks the
+index templates in `../index`, so run the tests yourself after changing only those
+([#593](https://github.com/greenearth-social/ingex/issues/593)).
 
 See `.github/workflows/go-ci.yml` for CI configuration.
 
@@ -439,9 +456,28 @@ See individual command READMEs for command-specific integration testing:
 
 ## Elasticsearch Indexes
 
-The ingest services write to the following Elasticsearch indexes:
+Commands read and write through aliases (`posts`, `likes`, ...). Behind each is one
+index per period, such as `posts-2026-w15`: weekly in prod, hourly in stage, every ten
+minutes locally (`GE_INDEX_PERIOD`). The services create each new index and make it the
+alias's write index (`EnsureIndex`), and ILM deletes the old ones. That matters when
+using an alias:
 
-### Posts
+- A search covers every index behind it.
+- A write reaches only the write index. An update or delete of a document in an older
+  index returns 404 ([#586](https://github.com/greenearth-social/ingex/issues/586)).
+  `backfill_did` and `backfill_perspective` avoid this by writing to the index each
+  document was found in.
+- A multi-get fails once there is more than one index
+  ([#587](https://github.com/greenearth-social/ingex/issues/587)).
+
+`hashtags` and `inferences` work differently: `hashtags` is a single index
+(`hashtags_v1`), and ILM rolls `inferences` over.
+
+The main document types are below. Their fields are defined in
+`internal/common/elasticsearch_docs.go`, and their mappings in
+`../index/deploy/k8s/base/templates/`.
+
+### Posts (`posts` alias)
 
 BlueSky posts with full content and embeddings (from megastream_ingest):
 
@@ -449,27 +485,33 @@ BlueSky posts with full content and embeddings (from megastream_ingest):
 - `author_did` - Author's DID
 - `content` - Post text
 - `created_at` - Creation timestamp
-- `thread_root_post`, `thread_parent_post`, `quote_post` - Relationship URIs
-- `embeddings` - Sentence embeddings (MiniLM-L6-v2, MiniLM-L12-v2)
+- `quote_post` - URI of the quoted post
+- `embeddings` - Content embeddings from Megastream and the post tower's embedding
+- `like_count` - Kept up to date by jetstream_ingest
 - `indexed_at` - Indexing timestamp
 
-### Post Tombstones (`post_tombstones` alias → `post_tombstones_v1`)
+Replies go to the `replies` alias instead, with `thread_root_post` and
+`thread_parent_post`. They have no post-tower embedding or scores.
 
-Deleted post records (from megastream_ingest):
+### Post Tombstones (`post_tombstones` alias)
+
+Deleted post records, also written to `reply_tombstones` (from megastream_ingest):
 
 - `at_uri` - AT Protocol URI of deleted post
 - `author_did` - Author's DID
 - `deleted_at` - Deletion timestamp
 - `indexed_at` - Indexing timestamp
 
-### Likes (`likes` alias → `likes_v1`)
+### Likes (`likes` alias)
 
 BlueSky like events (from jetstream_ingest):
 
-- `uri` - AT Protocol URI of the like
+- `at_uri` - AT Protocol URI of the like
 - `subject_uri` - URI of the post being liked
 - `author_did` - DID of user who liked
 - `created_at` - Like creation timestamp
 - `indexed_at` - Indexing timestamp
+
+Removed likes are recorded in `like_tombstones`.
 
 See [../index/README.md](../index/README.md) for Elasticsearch infrastructure setup and index template details.

@@ -15,7 +15,7 @@ Integration tests require a running Elasticsearch instance and test data files. 
 
 ### Prerequisites
 
-1. **Running Elasticsearch cluster** (see [../../index/README.md](../../index/README.md) for local setup)
+1. **Running Elasticsearch cluster** (see [../../../index/README.md](../../../index/README.md) for local setup)
 2. **Test data files** in `test_data/megastream/` (see [../../test_data/README.md](../../test_data/README.md))
 3. **Port-forward to Elasticsearch** (if running locally):
 
