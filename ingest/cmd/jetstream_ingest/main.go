@@ -476,60 +476,11 @@ func runIngestion(ctx, workCtx context.Context, config *common.Config, logger *c
 
 				// Process batch when full
 				if len(deleteMessages) >= batchSize {
-					// Fetch existing like documents from Elasticsearch
-					likeIDs := make([]common.LikeIdentifier, len(deleteMessages))
-					for i, delMsg := range deleteMessages {
-						likeIDs[i] = common.LikeIdentifier{
-							AtURI:     delMsg.GetAtURI(),
-							AuthorDID: delMsg.GetAuthorDID(),
-						}
-					}
-
-					likeDocs, err := common.BulkGetLikes(ctx, esClient, "likes", likeIDs, logger)
-					if err != nil {
-						logger.Error("Failed to fetch like documents for deletion: %v", err)
-						// Continue processing - we'll skip tombstone creation for missing docs
-					}
-
-					// Build tombstone and delete batches
-					var tombstoneBatch []common.LikeTombstoneDoc
-					var deleteBatch []common.DeleteDoc
-
-					for _, delMsg := range deleteMessages {
-						atURI := delMsg.GetAtURI()
-						authorDID := delMsg.GetAuthorDID()
-
-						// Check if we found the like document
-						if likeDoc, found := likeDocs[atURI]; found {
-							// Create tombstone with subject_uri from ES
-							tombstone := common.CreateLikeTombstoneDoc(delMsg, likeDoc.SubjectURI)
-							tombstoneBatch = append(tombstoneBatch, tombstone)
-						} else {
-							// This isn't an error since we won't always have the original like document
-							logger.Debug("Like document not found for deletion, skipping tombstone: at_uri=%s", atURI)
-						}
-
-						// Always add to delete batch (idempotent operation)
-						deleteBatch = append(deleteBatch, common.DeleteDoc{
-							DocID:     atURI,
-							AuthorDID: authorDID,
-						})
-					}
-
-					// Send batch to workers
-					job := batchJob{
-						batch:          make([]common.LikeDoc, 0),
-						tombstoneBatch: tombstoneBatch,
-						deleteBatch:    deleteBatch,
-						timeUs:         lastTimeUs,
-						batchCount:     0,
-						tombstoneCount: len(tombstoneBatch),
-						skipCount:      skippedCount,
-					}
+					job := buildDeleteJob(ctx, esClient, deleteMessages, lastTimeUs, skippedCount, false, logger)
 
 					select {
 					case batchChan <- job:
-						deletedCount += len(deleteBatch)
+						deletedCount += len(job.deleteBatch)
 					case <-ctx.Done():
 						goto cleanup
 					}
@@ -628,54 +579,11 @@ cleanup:
 
 	// Send final delete batch to workers
 	if len(deleteMessages) > 0 {
-		// Fetch existing like documents from Elasticsearch
-		likeIDs := make([]common.LikeIdentifier, len(deleteMessages))
-		for i, delMsg := range deleteMessages {
-			likeIDs[i] = common.LikeIdentifier{
-				AtURI:     delMsg.GetAtURI(),
-				AuthorDID: delMsg.GetAuthorDID(),
-			}
-		}
-
-		likeDocs, err := common.BulkGetLikes(workCtx, esClient, "likes", likeIDs, logger)
-		if err != nil {
-			logger.Error("Failed to fetch like documents for final deletion batch: %v", err)
-		}
-
-		// Build tombstone and delete batches
-		var tombstoneBatch []common.LikeTombstoneDoc
-		var deleteBatch []common.DeleteDoc
-
-		for _, delMsg := range deleteMessages {
-			atURI := delMsg.GetAtURI()
-			authorDID := delMsg.GetAuthorDID()
-
-			if likeDoc, found := likeDocs[atURI]; found {
-				tombstone := common.CreateLikeTombstoneDoc(delMsg, likeDoc.SubjectURI)
-				tombstoneBatch = append(tombstoneBatch, tombstone)
-			} else {
-				logger.Debug("Like document not found for final deletion, skipping tombstone: at_uri=%s", atURI)
-			}
-
-			deleteBatch = append(deleteBatch, common.DeleteDoc{
-				DocID:     atURI,
-				AuthorDID: authorDID,
-			})
-		}
-
-		job := batchJob{
-			batch:          make([]common.LikeDoc, 0),
-			tombstoneBatch: tombstoneBatch,
-			deleteBatch:    deleteBatch,
-			timeUs:         lastTimeUs,
-			batchCount:     0,
-			tombstoneCount: len(tombstoneBatch),
-			skipCount:      skippedCount,
-		}
+		job := buildDeleteJob(workCtx, esClient, deleteMessages, lastTimeUs, skippedCount, true, logger)
 
 		select {
 		case batchChan <- job:
-			deletedCount += len(deleteBatch)
+			deletedCount += len(job.deleteBatch)
 		case <-workCtx.Done():
 			logger.Error("Stopped before final delete batch could be queued")
 		}

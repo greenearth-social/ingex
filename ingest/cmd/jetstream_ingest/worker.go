@@ -19,6 +19,66 @@ type batchJob struct {
 	skipCount      int
 }
 
+// buildDeleteJob turns unlike events into a job for esWorker. An unlike names
+// only the like, so it looks up the likes in Elasticsearch to learn which posts
+// they were on. final marks the shutdown batch, for the log lines only.
+func buildDeleteJob(ctx context.Context, esClient *elasticsearch.Client, deleteMessages []common.JetstreamMessage, lastTimeUs int64, skippedCount int, final bool, logger *common.IngestLogger) batchJob {
+	fetchedFor, missingFor := "deletion", "deletion"
+	if final {
+		fetchedFor, missingFor = "final deletion batch", "final deletion"
+	}
+
+	// Fetch existing like documents from Elasticsearch
+	likeIDs := make([]common.LikeIdentifier, len(deleteMessages))
+	for i, delMsg := range deleteMessages {
+		likeIDs[i] = common.LikeIdentifier{
+			AtURI:     delMsg.GetAtURI(),
+			AuthorDID: delMsg.GetAuthorDID(),
+		}
+	}
+
+	likeDocs, err := common.BulkGetLikes(ctx, esClient, "likes", likeIDs, logger)
+	if err != nil {
+		logger.Error("Failed to fetch like documents for %s: %v", fetchedFor, err)
+		// Continue processing - we'll skip tombstone creation for missing docs
+	}
+
+	// Build tombstone and delete batches
+	var tombstoneBatch []common.LikeTombstoneDoc
+	var deleteBatch []common.DeleteDoc
+
+	for _, delMsg := range deleteMessages {
+		atURI := delMsg.GetAtURI()
+		authorDID := delMsg.GetAuthorDID()
+
+		// Check if we found the like document
+		if likeDoc, found := likeDocs[atURI]; found {
+			// Create tombstone with subject_uri from ES
+			tombstone := common.CreateLikeTombstoneDoc(delMsg, likeDoc.SubjectURI)
+			tombstoneBatch = append(tombstoneBatch, tombstone)
+		} else {
+			// This isn't an error since we won't always have the original like document
+			logger.Debug("Like document not found for %s, skipping tombstone: at_uri=%s", missingFor, atURI)
+		}
+
+		// Always add to delete batch (idempotent operation)
+		deleteBatch = append(deleteBatch, common.DeleteDoc{
+			DocID:     atURI,
+			AuthorDID: authorDID,
+		})
+	}
+
+	return batchJob{
+		batch:          make([]common.LikeDoc, 0),
+		tombstoneBatch: tombstoneBatch,
+		deleteBatch:    deleteBatch,
+		timeUs:         lastTimeUs,
+		batchCount:     0,
+		tombstoneCount: len(tombstoneBatch),
+		skipCount:      skippedCount,
+	}
+}
+
 // esWorker processes batches of documents and writes them to Elasticsearch
 func esWorker(ctx context.Context, id int, batchChan <-chan batchJob, esClient *elasticsearch.Client, cursorMu *sync.Mutex, pendingCursor *int64, hasPendingUpdate *bool, pendingBatchCount *int, pendingSkipCount *int, dryRun bool, logger *common.IngestLogger, qualityCfg *common.QualityPromotionConfig, coalescer *common.LikeCountCoalescer, historyInvalidator *jetstream_ingest.HistoryInvalidator, wg *sync.WaitGroup) {
 	defer wg.Done()
