@@ -130,3 +130,21 @@ func indexDocuments(ctx context.Context, msgs []common.MegaStreamMessage, esClie
 	wg.Wait()
 	return postsIndexed + repliesIndexed
 }
+
+// flushPostDeletes writes a batch's tombstones, then deletes its posts. A
+// delete event does not say whether it was a post or a reply, so both go to
+// both indices.
+//
+// Unlike flushPostDeletionBatch, it only logs failures: the posts are deleted
+// even when writing their tombstones failed.
+func flushPostDeletes(ctx context.Context, esClient *elasticsearch.Client, tombstoneBatch []common.PostTombstoneDoc, deleteBatch []common.DeleteDoc, dryRun bool, logger *common.IngestLogger) {
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go common.BulkIndexWorker(&wg, ctx, esClient, "post_tombstones", tombstoneBatch, dryRun, logger, common.BulkIndexPostTombstones, "index tombstones to")
+	go common.BulkIndexWorker(&wg, ctx, esClient, "reply_tombstones", tombstoneBatch, dryRun, logger, common.BulkIndexPostTombstones, "index tombstones to")
+	wg.Wait()
+	wg.Add(2)
+	go common.BulkIndexWorker(&wg, ctx, esClient, "posts", deleteBatch, dryRun, logger, common.BulkDelete, "delete from")
+	go common.BulkIndexWorker(&wg, ctx, esClient, "replies", deleteBatch, dryRun, logger, common.BulkDelete, "delete from")
+	wg.Wait()
+}

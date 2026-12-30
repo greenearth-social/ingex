@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"sync"
 	"syscall"
 	"time"
 
@@ -460,15 +459,7 @@ func runIngestion(ctx context.Context, config *common.Config, logger *common.Ing
 				// Flush post deletion batch (tombstones + deletes)
 				if len(tombstoneBatch) > 0 {
 					batchCtx, cancelBatchCtx := context.WithTimeout(context.Background(), 30*time.Second)
-					var wg sync.WaitGroup
-					wg.Add(2)
-					go common.BulkIndexWorker(&wg, batchCtx, esClient, "post_tombstones", tombstoneBatch, dryRun, logger, common.BulkIndexPostTombstones, "index tombstones to")
-					go common.BulkIndexWorker(&wg, batchCtx, esClient, "reply_tombstones", tombstoneBatch, dryRun, logger, common.BulkIndexPostTombstones, "index tombstones to")
-					wg.Wait()
-					wg.Add(2)
-					go common.BulkIndexWorker(&wg, batchCtx, esClient, "posts", deleteBatch, dryRun, logger, common.BulkDelete, "delete from")
-					go common.BulkIndexWorker(&wg, batchCtx, esClient, "replies", deleteBatch, dryRun, logger, common.BulkDelete, "delete from")
-					wg.Wait()
+					flushPostDeletes(batchCtx, esClient, tombstoneBatch, deleteBatch, dryRun, logger)
 					deletedCount += len(deleteBatch)
 					tombstoneBatch = tombstoneBatch[:0]
 					deleteBatch = deleteBatch[:0]
@@ -491,15 +482,7 @@ func runIngestion(ctx context.Context, config *common.Config, logger *common.Ing
 
 				if len(tombstoneBatch) >= batchSize {
 					batchCtx, cancelBatchCtx := context.WithTimeout(context.Background(), 30*time.Second)
-					var wg sync.WaitGroup
-					wg.Add(2)
-					go common.BulkIndexWorker(&wg, batchCtx, esClient, "post_tombstones", tombstoneBatch, dryRun, logger, common.BulkIndexPostTombstones, "index tombstones to")
-					go common.BulkIndexWorker(&wg, batchCtx, esClient, "reply_tombstones", tombstoneBatch, dryRun, logger, common.BulkIndexPostTombstones, "index tombstones to")
-					wg.Wait()
-					wg.Add(2)
-					go common.BulkIndexWorker(&wg, batchCtx, esClient, "posts", deleteBatch, dryRun, logger, common.BulkDelete, "delete from")
-					go common.BulkIndexWorker(&wg, batchCtx, esClient, "replies", deleteBatch, dryRun, logger, common.BulkDelete, "delete from")
-					wg.Wait()
+					flushPostDeletes(batchCtx, esClient, tombstoneBatch, deleteBatch, dryRun, logger)
 					deletedCount += len(deleteBatch)
 
 					tombstoneBatch = tombstoneBatch[:0]
@@ -643,15 +626,7 @@ cleanup:
 
 	// Index remaining tombstones and delete posts
 	if len(tombstoneBatch) > 0 {
-		var wg sync.WaitGroup
-		wg.Add(2)
-		go common.BulkIndexWorker(&wg, cleanupCtx, esClient, "post_tombstones", tombstoneBatch, dryRun, logger, common.BulkIndexPostTombstones, "index tombstones to")
-		go common.BulkIndexWorker(&wg, cleanupCtx, esClient, "reply_tombstones", tombstoneBatch, dryRun, logger, common.BulkIndexPostTombstones, "index tombstones to")
-		wg.Wait()
-		wg.Add(2)
-		go common.BulkIndexWorker(&wg, cleanupCtx, esClient, "posts", deleteBatch, dryRun, logger, common.BulkDelete, "delete from")
-		go common.BulkIndexWorker(&wg, cleanupCtx, esClient, "replies", deleteBatch, dryRun, logger, common.BulkDelete, "delete from")
-		wg.Wait()
+		flushPostDeletes(cleanupCtx, esClient, tombstoneBatch, deleteBatch, dryRun, logger)
 		deletedCount += len(deleteBatch)
 	}
 
