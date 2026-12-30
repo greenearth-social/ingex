@@ -51,12 +51,13 @@ type Hit struct {
 }
 
 // embeddingsFromHit returns hit's embeddings, preferring the "docvalue_fields"
-// retrieval API over _source. Once an index's mapping excludes "embeddings"
-// from _source (api#312 step 2), Source.Embeddings is empty and the vectors
-// are only recoverable via "docvalue_fields", which reads doc values
-// directly and — unlike "fields" — never falls back to decompressing
-// _source (that fallback is what silently breaks "fields" once _source
-// excludes the field; see greenearth-social/api#325).
+// retrieval API over _source. Indices created from the July 2026 templates
+// excluded "embeddings" from _source (api#312 step 2; undone in ingex#444). For
+// those, Source.Embeddings is empty and the vectors are only recoverable via
+// "docvalue_fields", which reads doc values directly and — unlike "fields" —
+// never falls back to decompressing _source (that fallback is what silently
+// breaks "fields" once _source excludes the field; see
+// greenearth-social/api#325).
 func embeddingsFromHit(hit Hit) map[string][]float32 {
 	embeddings := make(map[string][]float32, len(hit.Fields))
 	for name, raw := range hit.Fields {
@@ -196,10 +197,10 @@ func FetchPosts(ctx context.Context, client *elasticsearch.Client, logger *Inges
 			map[string]interface{}{"at_uri": "asc"},
 		},
 		"size": size,
-		// posts/replies templates exclude "embeddings" from _source (api#312 step 2).
-		// Use docvalue_fields, not fields: fields falls back to decompressing
-		// _source for dense_vector on this ES version, so it silently returns
-		// nothing once _source excludes the field (see api#325).
+		// Older posts/replies indices may exclude "embeddings" from _source (the
+		// templates did until ingex#444). Use docvalue_fields, not fields: fields
+		// falls back to decompressing _source for dense_vector on this ES version,
+		// so it silently returns nothing for those indices (see api#325).
 		"docvalue_fields": []interface{}{"embeddings.*"},
 	}
 

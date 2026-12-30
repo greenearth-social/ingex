@@ -63,8 +63,9 @@ type Config struct {
 
 	// Quality corpus configuration (greenearth-social/ingex#442). The quality
 	// index is the lean two-week corpus two-tower kNN searches; posts join it
-	// when they cross QualityLikeThreshold. Must stay in step with the api's
-	// MIN_LIKE_COUNT and with posts_quality_ilm_delete_age in the ILM settings.
+	// when they cross QualityLikeThreshold, which is independent of the api's
+	// MIN_LIKE_COUNT. QualityRetentionAge must stay in step with
+	// posts_quality_ilm_delete_age in the ILM settings.
 	QualityIndexEnabled  bool          // GE_QUALITY_INDEX_ENABLED, default true
 	QualityLikeThreshold int           // GE_QUALITY_LIKE_THRESHOLD, default 10
 	QualityRetentionAge  time.Duration // GE_QUALITY_RETENTION_AGE, default 336h (14d)

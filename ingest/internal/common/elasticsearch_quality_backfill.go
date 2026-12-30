@@ -36,12 +36,13 @@ type QualityBackfillStats struct {
 
 // BackfillQualityPosts seeds the quality corpus from SourceIndex.
 //
-// This deliberately does not use the Elasticsearch _reindex API. The posts
-// template excludes "embeddings" from _source, so _reindex — which copies
-// _source — would produce documents with no ge_post_embedding at all, and a
-// quality index that answers every kNN query with nothing. The vectors exist
-// only in doc values, so they have to be read back through docvalue_fields and
-// re-indexed explicitly (same trap as greenearth-social/api#325).
+// This deliberately does not use the Elasticsearch _reindex API. Older posts
+// indices may exclude "embeddings" from _source (the template did until
+// ingex#444), so _reindex — which copies _source — would produce documents with
+// no ge_post_embedding at all, and a quality index that answers every kNN query
+// with nothing. There the vectors exist only in doc values, so they have to be
+// read back through docvalue_fields and re-indexed explicitly (same trap as
+// greenearth-social/api#325).
 //
 // Paging uses search_after over (created_at, indexed_at, at_uri). The unique
 // post URI breaks timestamp ties so a page boundary cannot skip posts. Re-running
