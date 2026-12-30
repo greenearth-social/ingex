@@ -46,7 +46,7 @@ ingest/
 ├── internal/
 │   ├── common/                     # Shared libraries (reusable across services)
 │   │   ├── config.go               # Environment-based configuration
-│   │   ├── elasticsearch.go        # ES client and bulk operations
+│   │   ├── elasticsearch_*.go      # ES client, document types, bulk writes, searches, index naming
 │   │   ├── interfaces.go           # Common interfaces
 │   │   ├── jetstream_message.go    # Jetstream message parsing
 │   │   ├── logger.go               # Structured logging
