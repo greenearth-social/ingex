@@ -549,10 +549,10 @@ export GE_ELASTICSEARCH_API_KEY="your-api-key"
 
 ```bash
 # From the ingest directory
-go build -o megastream_ingest cmd/megastream_ingest/main.go
+go build -o megastream_ingest ./cmd/megastream_ingest
 
 # Or run directly
-go run cmd/megastream_ingest/main.go --source local --mode once
+go run ./cmd/megastream_ingest --source local --mode once
 ```
 
 ## Testing
@@ -563,7 +563,7 @@ go test ./internal/common -v
 
 # Integration test with sample data (dry-run)
 export GE_LOCAL_SQLITE_DB_PATH="./test_data"
-go run cmd/megastream_ingest/main.go --source local --mode once --dry-run
+go run ./cmd/megastream_ingest --source local --mode once --dry-run
 ```
 
 ## Data Source

@@ -79,7 +79,7 @@ func TestIndexDocuments_routesBothRootAndParentToReplies(t *testing.T) {
 // Full integration testing requires a live ES instance; this contract is enforced
 // by the implementation in indexDocuments and verified via code review.
 func TestIndexDocuments_errorHandlingContract(t *testing.T) {
-	// Verified by implementation: see indexDocuments in main.go
+	// Verified by implementation: see indexDocuments in index_posts.go
 	// posts and replies are indexed concurrently; failure in one does not
 	// prevent the other from being attempted, and does not block the caller.
 	t.Log("contract documented; see indexDocuments implementation")
