@@ -12,16 +12,12 @@ func TestLoadConfig_Defaults(t *testing.T) {
 
 	config := LoadConfig()
 
-	if config.WebSocketWorkers != 3 {
-		t.Errorf("Expected default WebSocketWorkers to be 3, got %d", config.WebSocketWorkers)
+	if config.SpoolIntervalSec != 60 {
+		t.Errorf("Expected default SpoolIntervalSec to be 60, got %d", config.SpoolIntervalSec)
 	}
 
-	if config.ElasticsearchWorkers != 5 {
-		t.Errorf("Expected default ElasticsearchWorkers to be 5, got %d", config.ElasticsearchWorkers)
-	}
-
-	if config.WorkerTimeout != 30*time.Second {
-		t.Errorf("Expected default WorkerTimeout to be 30s, got %v", config.WorkerTimeout)
+	if config.InferenceTimeout != 10*time.Second {
+		t.Errorf("Expected default InferenceTimeout to be 10s, got %v", config.InferenceTimeout)
 	}
 
 	if !config.LoggingEnabled {
@@ -36,9 +32,8 @@ func TestLoadConfig_Defaults(t *testing.T) {
 func TestLoadConfig_FromEnvironment(t *testing.T) {
 	// Set environment variables
 	setEnvForTest(t, "GE_ELASTICSEARCH_URL", "http://test.example.com:9200")
-	setEnvForTest(t, "GE_WEBSOCKET_WORKERS", "10")
-	setEnvForTest(t, "GE_ELASTICSEARCH_WORKERS", "15")
-	setEnvForTest(t, "GE_WORKER_TIMEOUT", "45s")
+	setEnvForTest(t, "GE_SPOOL_INTERVAL_SEC", "10")
+	setEnvForTest(t, "GE_INFERENCE_TIMEOUT", "45s")
 	setEnvForTest(t, "GE_LOGGING_ENABLED", "false")
 	setEnvForTest(t, "PORT", "3000")
 
@@ -50,16 +45,12 @@ func TestLoadConfig_FromEnvironment(t *testing.T) {
 		t.Errorf("Expected ElasticsearchURL from env, got %s", config.ElasticsearchURL)
 	}
 
-	if config.WebSocketWorkers != 10 {
-		t.Errorf("Expected WebSocketWorkers from env to be 10, got %d", config.WebSocketWorkers)
+	if config.SpoolIntervalSec != 10 {
+		t.Errorf("Expected SpoolIntervalSec from env to be 10, got %d", config.SpoolIntervalSec)
 	}
 
-	if config.ElasticsearchWorkers != 15 {
-		t.Errorf("Expected ElasticsearchWorkers from env to be 15, got %d", config.ElasticsearchWorkers)
-	}
-
-	if config.WorkerTimeout != 45*time.Second {
-		t.Errorf("Expected WorkerTimeout from env to be 45s, got %v", config.WorkerTimeout)
+	if config.InferenceTimeout != 45*time.Second {
+		t.Errorf("Expected InferenceTimeout from env to be 45s, got %v", config.InferenceTimeout)
 	}
 
 	if config.LoggingEnabled {
@@ -69,9 +60,8 @@ func TestLoadConfig_FromEnvironment(t *testing.T) {
 
 func TestLoadConfig_InvalidValues(t *testing.T) {
 	// Set invalid environment variables that should fall back to defaults
-	setEnvForTest(t, "GE_WEBSOCKET_WORKERS", "invalid")
-	setEnvForTest(t, "GE_ELASTICSEARCH_WORKERS", "invalid")
-	setEnvForTest(t, "GE_WORKER_TIMEOUT", "invalid")
+	setEnvForTest(t, "GE_SPOOL_INTERVAL_SEC", "invalid")
+	setEnvForTest(t, "GE_INFERENCE_TIMEOUT", "invalid")
 	setEnvForTest(t, "GE_LOGGING_ENABLED", "invalid")
 
 	defer clearEnvVars()
@@ -79,16 +69,12 @@ func TestLoadConfig_InvalidValues(t *testing.T) {
 	config := LoadConfig()
 
 	// Should fall back to defaults for invalid values
-	if config.WebSocketWorkers != 3 {
-		t.Errorf("Expected default WebSocketWorkers for invalid value, got %d", config.WebSocketWorkers)
+	if config.SpoolIntervalSec != 60 {
+		t.Errorf("Expected default SpoolIntervalSec for invalid value, got %d", config.SpoolIntervalSec)
 	}
 
-	if config.ElasticsearchWorkers != 5 {
-		t.Errorf("Expected default ElasticsearchWorkers for invalid value, got %d", config.ElasticsearchWorkers)
-	}
-
-	if config.WorkerTimeout != 30*time.Second {
-		t.Errorf("Expected default WorkerTimeout for invalid value, got %v", config.WorkerTimeout)
+	if config.InferenceTimeout != 10*time.Second {
+		t.Errorf("Expected default InferenceTimeout for invalid value, got %v", config.InferenceTimeout)
 	}
 
 	if !config.LoggingEnabled {
@@ -151,9 +137,7 @@ func TestLoadConfig_GCPFields(t *testing.T) {
 func clearEnvVars() {
 	envVars := []string{
 		"GE_ELASTICSEARCH_URL",
-		"GE_WEBSOCKET_WORKERS",
-		"GE_ELASTICSEARCH_WORKERS",
-		"GE_WORKER_TIMEOUT",
+		"GE_SPOOL_INTERVAL_SEC",
 		"GE_LOGGING_ENABLED",
 		"GE_METRIC_EXPORT_INTERVAL_SEC",
 		"GE_GCP_PROJECT_ID",

@@ -24,11 +24,6 @@ type Config struct {
 	ElasticsearchAPIKey        string
 	ElasticsearchTLSSkipVerify bool
 
-	// Worker configuration (for future use)
-	WebSocketWorkers     int
-	ElasticsearchWorkers int
-	WorkerTimeout        time.Duration
-
 	// Spooler configuration
 	LocalSQLiteDBPath   string
 	S3SQLiteDBBucket    string
@@ -148,7 +143,6 @@ type Config struct {
 	// empty disables the whole path; ingest keeps writing likes as before.
 	FirestoreProject         string // GE_FIRESTORE_PROJECT; empty disables follow-delta writes
 	FirestoreDatabase        string // GE_FIRESTORE_DATABASE, e.g. greenearth-prod
-	FirestoreEmulatorHost    string // GE_FIRESTORE_EMULATOR_HOST, for devenv
 	FollowsTrackedRefreshSec int    // GE_FOLLOWS_TRACKED_REFRESH_SEC, default 3600
 	FollowsWriteBuffer       int    // GE_FOLLOWS_WRITE_BUFFER, default 1024
 
@@ -180,12 +174,9 @@ func LoadConfig() *Config {
 	}
 	return &Config{
 		JetstreamURL:               getEnv("GE_JETSTREAM_URL", "wss://jetstream2.us-east.bsky.network/subscribe"),
-		WebSocketWorkers:           getEnvInt("GE_WEBSOCKET_WORKERS", 3),
 		ElasticsearchURL:           getEnv("GE_ELASTICSEARCH_URL", ""),
 		ElasticsearchAPIKey:        getEnv("GE_ELASTICSEARCH_API_KEY", ""),
 		ElasticsearchTLSSkipVerify: getEnvBool("GE_ELASTICSEARCH_TLS_SKIP_VERIFY", false),
-		ElasticsearchWorkers:       getEnvInt("GE_ELASTICSEARCH_WORKERS", 5),
-		WorkerTimeout:              getEnvDuration("GE_WORKER_TIMEOUT", 30*time.Second),
 		LocalSQLiteDBPath:          getEnv("GE_LOCAL_SQLITE_DB_PATH", ""),
 		S3SQLiteDBBucket:           getEnv("GE_AWS_S3_BUCKET", ""),
 		S3SQLiteDBPrefix:           getEnv("GE_AWS_S3_PREFIX", ""),
@@ -239,7 +230,6 @@ func LoadConfig() *Config {
 		DiDRetryMax:                getEnvInt("GE_DID_RETRY_MAX", 2),
 		FirestoreProject:           getEnv("GE_FIRESTORE_PROJECT", ""),
 		FirestoreDatabase:          getEnv("GE_FIRESTORE_DATABASE", ""),
-		FirestoreEmulatorHost:      getEnv("GE_FIRESTORE_EMULATOR_HOST", ""),
 		FollowsTrackedRefreshSec:   getEnvInt("GE_FOLLOWS_TRACKED_REFRESH_SEC", 3600),
 		FollowsWriteBuffer:         getEnvInt("GE_FOLLOWS_WRITE_BUFFER", 1024),
 
