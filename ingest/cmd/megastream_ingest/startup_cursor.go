@@ -14,6 +14,66 @@ import (
 	"github.com/greenearth/ingest/internal/common"
 )
 
+// initializeCursor applies the startup flags to the saved cursor. Only the first
+// that is set counts, in this order: noRewind, maxRewindMinutes, startupWithLastFile.
+func initializeCursor(ctx context.Context, stateManager *common.StateManager, config *common.Config, logger *common.IngestLogger, source string, noRewind, startupWithLastFile bool, maxRewindMinutes int) error {
+	// Handle cursor initialization based on flags
+	if noRewind {
+		// If no-rewind is enabled, update cursor to current time (service start time)
+		currentTime := time.Now().UnixMicro()
+		if err := stateManager.UpdateCursor(currentTime); err != nil {
+			return fmt.Errorf("failed to update cursor for no-rewind mode: %w", err)
+		}
+		logger.Info("No-rewind mode: set cursor to service start time: %d", currentTime)
+	} else if maxRewindMinutes > 0 {
+		// Apply max-rewind limit if specified
+		if cursor := stateManager.GetCursor(); cursor != nil {
+			currentTime := time.Now().UnixMicro()
+			maxRewindUs := int64(maxRewindMinutes) * 60 * 1000000 // Convert minutes to microseconds
+			minAllowedTime := currentTime - maxRewindUs
+
+			if cursor.LastTimeUs < minAllowedTime {
+				logger.Info("Cursor %d is older than max-rewind limit (%d minutes), clamping to %d", cursor.LastTimeUs, maxRewindMinutes, minAllowedTime)
+				if err := stateManager.UpdateCursor(minAllowedTime); err != nil {
+					return fmt.Errorf("failed to update cursor for max-rewind limit: %w", err)
+				}
+			}
+		}
+	} else if startupWithLastFile {
+		// If startup-with-last-file is enabled, find and set cursor to process the most recent file
+		var mostRecentFileTime int64
+		var err error
+
+		switch source {
+		case "local":
+			mostRecentFileTime, err = findMostRecentLocalFile(config.LocalSQLiteDBPath, logger)
+		case "s3":
+			mostRecentFileTime, err = findMostRecentS3File(ctx, config.S3SQLiteDBBucket, config.S3SQLiteDBPrefix, config.AWSRegion, config.AWSS3AccessKey, config.AWSS3SecretKey, logger)
+		}
+
+		if err != nil {
+			return fmt.Errorf("failed to find most recent file for startup-with-last-file mode: %w", err)
+		}
+
+		if mostRecentFileTime > 0 {
+			// Set cursor to just before the most recent file so it gets processed
+			cursorTime := mostRecentFileTime - 1
+			if err := stateManager.UpdateCursor(cursorTime); err != nil {
+				return fmt.Errorf("failed to update cursor for startup-with-last-file mode: %w", err)
+			}
+			logger.Info("Startup-with-last-file mode: set cursor to %d to process most recent file", cursorTime)
+		} else {
+			logger.Info("Startup-with-last-file mode: no files found, using default cursor")
+		}
+	} else {
+		cursor := stateManager.GetCursor()
+		if cursor != nil {
+			logger.Info("Rewinding to last processed timestamp: %d", cursor.LastTimeUs)
+		}
+	}
+	return nil
+}
+
 // findMostRecentLocalFile finds the most recent file in the local directory
 func findMostRecentLocalFile(directory string, logger *common.IngestLogger) (int64, error) {
 	entries, err := os.ReadDir(directory)
