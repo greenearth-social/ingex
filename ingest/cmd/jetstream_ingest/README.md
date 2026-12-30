@@ -1,14 +1,17 @@
 # Jetstream Ingest
 
-This command connects to the Bluesky Jetstream WebSocket API and ingests "Like" events into Elasticsearch.
+This command connects to the Bluesky Jetstream WebSocket API and writes likes to Elasticsearch and follow changes to Firestore.
 
 ## Overview
 
 The `jetstream_ingest` command:
 
 - Connects to the Bluesky Jetstream WebSocket API
-- Filters for `app.bsky.feed.like` events
-- Batches likes and indexes them to Elasticsearch
+- Indexes likes, and keeps each post's `like_count` up to date
+- On an unlike, writes a tombstone, deletes the like and lowers the count
+- Copies posts that reach `GE_QUALITY_LIKE_THRESHOLD` likes into the quality corpus
+- For the users the api tracks, records follows and unfollows in Firestore and marks their cached like history stale
+- Stops indexing likes from accounts that like too fast
 - Supports automatic reconnection on connection failures
 - Provides graceful shutdown handling
 
@@ -24,11 +27,36 @@ Configuration is done through environment variables:
 
 ### Optional
 
+State and Elasticsearch:
+
 - `GE_LOGGING_ENABLED` - Enable detailed logging (default: `true`)
-- `GE_JETSTREAM_STATE_FILE` - Path to state file for cursor tracking (default: `.jetstream_state.json`)
+- `GE_JETSTREAM_STATE_FILE` - Path to state file for cursor tracking (default: `.jetstream_state.json`); `gs://` paths also turn on [instance coordination](#instance-coordination)
+- `GE_INDEX_PERIOD` - Length of each index: `week`, `hour` or `10min` (default: `10min`)
+
+Like counts and the quality corpus:
+
 - `GE_LIKE_COUNT_FLUSH_INTERVAL` - How often held like counts for popular posts are written (default: `10m`; `0` writes every like immediately)
 - `GE_LIKE_COUNT_EXACT_BELOW` - Posts with fewer likes than this are written on every like (default: `10`; keep at or above `GE_QUALITY_LIKE_THRESHOLD`)
 - `GE_LIKE_COUNT_CACHE_SIZE` - How many posts' like counts are remembered to make that decision (default: `200000`)
+- `GE_QUALITY_INDEX_ENABLED` - Maintain the quality corpus (default: `true`)
+- `GE_QUALITY_LIKE_THRESHOLD` - Likes a post needs to join it (default: `10`)
+- `GE_QUALITY_RETENTION_AGE` - Posts older than this do not join it (default: `336h`)
+
+Accounts that like too fast:
+
+- `GE_LIKE_RATE_LIMIT_PER_HOUR` - Likes per hour an account may make before it is blocked (default: `2000`)
+- `GE_LIKE_RATE_LIMIT_WINDOW_MIN` - Minutes over which the rate is measured (default: `5`)
+- `GE_LIKE_BLOCK_DURATION_MIN` - Minutes a block lasts (default: `60`)
+- `GE_BLOCKLIST_DESTINATION` - `gs://` path to export the blocked accounts to, twice per block duration (default: no export)
+
+Firestore, for the api's per-user caches:
+
+- `GE_FIRESTORE_PROJECT` - Project; unset turns off follow changes and like-history invalidation
+- `GE_FIRESTORE_DATABASE` - Database, e.g. `greenearth-prod`
+- `GE_FIRESTORE_EMULATOR_HOST` - Use the emulator at this address
+- `GE_FOLLOWS_TRACKED_REFRESH_SEC` - How often the list of tracked users is reloaded (default: `3600`)
+- `GE_FOLLOWS_WRITE_BUFFER` - Follow changes held in memory while waiting to be written (default: `1024`)
+- `GE_HISTORY_INVALIDATION_DELAY_SEC`, `GE_HISTORY_INVALIDATION_MAX_WAIT_SEC` - See [below](#like-history-invalidation) (defaults: `40`, `120`)
 
 ## Usage
 
@@ -42,20 +70,27 @@ Configuration is done through environment variables:
 - `-dry-run` - Run without writing to Elasticsearch
 - `-skip-tls-verify` - Skip TLS certificate verification (use for local development only)
 - `-no-rewind` - Do not rewind to the last processed timestamp
+- `-max-rewind` - Rewind at most this many minutes (default: `0`, unlimited)
+- `-debug` - Enable debug logging
 
 ## Elasticsearch Index
 
-Likes are indexed to the `likes` index with the following structure:
+Likes are indexed to the `likes` alias with the following structure:
 
 ```json
 {
-  "uri": "at://did:plc:xxxxx/app.bsky.feed.like/xxxxx",
+  "at_uri": "at://did:plc:xxxxx/app.bsky.feed.like/xxxxx",
   "subject_uri": "at://did:plc:yyyyy/app.bsky.feed.post/zzzzz",
   "author_did": "did:plc:xxxxx",
   "created_at": "2025-10-30T12:34:56.789Z",
   "indexed_at": "2025-10-30T12:34:57.123Z"
 }
 ```
+
+Unlikes add a document to `like_tombstones`. Like counts are written to `posts`, and the
+quality corpus to the `posts-quality-*` indexes, which are read through the
+`posts_recent_quality` alias. See the
+[ingest README](../../README.md#elasticsearch-indexes) for how aliases and indexes relate.
 
 ## Features
 
@@ -106,7 +141,7 @@ guarantee that we don't miss any data.
 
 ## Notes
 
-- The service only processes "Like" events. Other event types from the Jetstream are ignored.
+- Only likes, unlikes, follows and unfollows are processed.
 - Connection failures trigger automatic reconnection with logging for visibility.
 - Starting the service with rewind enabled (default) might result in processing a large number of entries
   very quickly, as it catches up.

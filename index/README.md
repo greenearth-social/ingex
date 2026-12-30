@@ -7,13 +7,17 @@ This directory contains all infrastructure and deployment configurations for the
 ```text
 index/
 ├── README.md                           # This file
-├── deploy.sh                          # Automated deployment script
-└── deploy/                            # Deployment configurations
-    └── k8s/                          # Kubernetes manifests
-        ├── base/                     # Shared Kustomize base configuration
-        └── environments/
-            ├── local/                # Local development environment
-            └── stage/                # Stage environment (GKE)
+├── deploy.sh                           # Automated deployment script
+├── gcp_setup.sh                        # One-time setup of the snapshot bucket and its access
+├── restore.sh                          # Restore a snapshot
+├── monitoring/                         # Cloud Monitoring dashboard for kNN health
+└── deploy/k8s/                         # Kubernetes manifests
+    ├── base/                           # Shared Kustomize base configuration
+    │   └── templates/                  # Index templates, also read by a Go test and the devenv
+    └── environments/
+        ├── local/                      # Local development environment
+        ├── stage/                      # Stage environment (GKE)
+        └── prod/                       # Prod environment (GKE)
 ```
 
 ## Infrastructure Overview
@@ -150,7 +154,7 @@ The deployment system supports the following **non-breaking** schema changes wit
 
 When you make these changes:
 - Templates are updated via `PUT /_index_template` (idempotent operation)
-- **New documents** ingested after the update will include the new fields
+- The new mapping applies to **indices created after the update**. Until the next period's index is created, writes go to one without it, so deploy the template before the code that writes the field
 - **Existing documents** won't have the new fields (treated as `null` in queries - Elasticsearch handles this gracefully)
 - No reindexing needed - fully backward compatible
 
@@ -160,7 +164,7 @@ When you make these changes:
 - **Changing indexed fields** to non-indexed or vice versa
 - **Major mapping restructuring**
 
-These breaking changes would require blue-green deployment with reindexing, which is not implemented in the current system. If you need to make breaking changes, you'll need to manually create new indices and reindex data.
+These breaking changes would require blue-green deployment with reindexing, which `deploy.sh` does not do. Reindexing is done with `tools/reindex.py`: see [Index Schema Migrations](../README.md#index-schema-migrations).
 
 ### Deployment Version Tracking
 
@@ -195,7 +199,7 @@ The ConfigMap tracks:
 
 1. Edit the template file:
 ```bash
-vim deploy/k8s/base/templates/posts-index-template.yaml
+vim deploy/k8s/base/templates/posts-ilm-index-template.yaml
 ```
 
 Add the new field to the `properties` section:
@@ -212,14 +216,14 @@ export GE_ELASTICSEARCH_SERVICE_USER_PWD="your-password"
 ```
 
 The deployment script will:
-- Update the `posts_template` via `PUT /_index_template/posts_template`
+- Update the `posts_ilm_template` via `PUT /_index_template/posts_ilm_template`
 - Verify cluster health remains green/yellow
 - Update deployment state ConfigMap with git SHA
 
 3. Verify the template was updated:
 ```bash
 kubectl port-forward svc/greenearth-es-http 9200 -n greenearth-local &
-curl -k -u "elastic:PASSWORD" "https://localhost:9200/_index_template/posts_template"
+curl -k -u "elastic:PASSWORD" "https://localhost:9200/_index_template/posts_ilm_template"
 ```
 
 4. Test with new documents:
@@ -315,11 +319,11 @@ If the automated rollback doesn't work, you can manually intervene:
 **For schema changes**:
 ```bash
 # Get the previous template version from git or backup
-git show HEAD~1:index/deploy/k8s/base/templates/posts-index-template.yaml > /tmp/old-template.yaml
+git show HEAD~1:index/deploy/k8s/base/templates/posts-ilm-index-template.yaml > /tmp/old-template.yaml
 
 # Manually update template
 kubectl port-forward svc/greenearth-es-http 9200 -n greenearth-local &
-curl -k -X PUT "https://localhost:9200/_index_template/posts_template" \
+curl -k -X PUT "https://localhost:9200/_index_template/posts_ilm_template" \
   -u "es-service-user:PASSWORD" \
   -H "Content-Type: application/json" \
   -d @/tmp/old-template.json
@@ -415,7 +419,7 @@ curl -k -u "elastic:PASSWORD" https://localhost:9200/_cluster/health
 curl -k -u "es-service-user:PASSWORD" https://localhost:9200/_cluster/health
 
 # Verify index templates and aliases
-curl -k -u "es-service-user:PASSWORD" https://localhost:9200/_index_template/posts_template
+curl -k -u "es-service-user:PASSWORD" https://localhost:9200/_index_template/posts_ilm_template
 curl -k -u "es-service-user:PASSWORD" https://localhost:9200/_alias/posts
 ```
 
@@ -456,7 +460,7 @@ The ingest and API services require separate API keys for authentication with di
 - **Ingest services** (jetstream, megastream, expiry): Need read/write access
 - **API service**: Only needs read access
 
-The `k8s_recreate_api_key.sh` script creates both keys automatically. For manual creation, follow these steps:
+The `ingest/scripts/k8s_recreate_api_keys.sh` script creates both keys automatically. For manual creation, follow these steps:
 
 ### 1. Create API Keys via Elasticsearch
 
@@ -480,6 +484,8 @@ curl -k -X POST "https://localhost:9200/_security/api_key" \
             "names": ["posts*", "likes*",
               "post_tombstones", "post_tombstones_*", "post-tombstones-*",
               "like_tombstones", "like_tombstones_*", "like-tombstones-*",
+              "replies", "replies-*",
+              "reply_tombstones", "reply_tombstones_*", "reply-tombstones-*",
               "hashtags", "hashtags*", "inferences", "inferences-*"],
             "privileges": ["all", "maintenance", "create_index", "auto_configure"]
           }
@@ -547,7 +553,7 @@ For production, use `-prod` suffix:
 
 ### 3. Deploy Ingest Services
 
-See the docs at [/ingest/deploy/README.md](../ingest/deploy/README.md)
+See the [ingest README](../ingest/README.md#deployment).
 
 ### API Key Management
 
@@ -555,7 +561,7 @@ See the docs at [/ingest/deploy/README.md](../ingest/deploy/README.md)
 - **Separation of concerns**: Ingest services have read/write keys, API has read-only key
 - **Expiration**: Keys are set to expire after 365 days
 - **Security**: Each key has minimal required permissions for its specific use case
-- **Rotation**: Run `scripts/k8s_recreate_api_key.sh` to rotate both keys at once
+- **Rotation**: Run `ingest/scripts/k8s_recreate_api_keys.sh` to rotate both keys at once
 - **Monitoring**: Check API key status via Kibana → Stack Management → Security → API Keys
 - **Secrets**: 
   - `elasticsearch-api-key[-prod]` - Ingest services (read/write)
@@ -565,8 +571,8 @@ See the docs at [/ingest/deploy/README.md](../ingest/deploy/README.md)
 
 - **Basic connectivity**: Elasticsearch version info and tagline
 - **Cluster health**: `status: "green"`, `number_of_nodes: 1`
-- **Index template**: Shows posts_template configuration with schema
-- **Alias**: Shows `posts` alias pointing to `posts_v1` index
+- **Index template**: Shows posts_ilm_template configuration with schema
+- **Alias**: Shows the `posts` alias and the period indices behind it, such as `posts-2026-w15`, one of them with `is_write_index: true`
 
 ## Backups & Restore
 

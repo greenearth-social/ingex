@@ -9,9 +9,11 @@ The `megastream_ingest` command:
 - Reads JSON-formatted, hydrated BlueSky posts with sentence embeddings from Megastream SQLite databases
 - Supports both local filesystem and S3 as data sources
 - Handles both one-time ingestion and continuous monitoring (spool mode)
-- Batches posts and indexes them to Elasticsearch (`posts` index)
+- Batches posts and indexes them to Elasticsearch (`posts` and `replies`)
+- Adds post-tower embeddings and scores to posts that are not replies
 - Also indexes per-post inference data (sentiment, toxicity, topic, embeddings, etc.) to the `inferences` index
-- Tracks processed files to avoid duplicates
+- Counts hashtags per hour in the `hashtags` index
+- Saves a cursor, so that a restart resumes after the last processed file
 - Provides graceful shutdown handling
 
 ## Topic scores
@@ -53,9 +55,12 @@ Configuration is done through environment variables and command line flags.
 
 - `--source` - Source of SQLite files: `local` or `s3` (default: `local`)
 - `--mode` - Ingestion mode: `once` (single run) or `spool` (continuous polling) (default: `once`)
-- `--dry-run` - Run without writing to Elasticsearch (for testing)
+- `--dry-run` - Run without writing to Elasticsearch (for testing). It still connects to it, and saves the cursor
 - `--skip-tls-verify` - Skip TLS certificate verification (local development only)
 - `--no-rewind` - Do not rewind to the last processed timestamp on startup (drops intervening data)
+- `--max-rewind` - Rewind at most this many minutes on startup (default: `0`, unlimited)
+- `--startup-with-last-file` - Start with the most recent file, whatever the saved cursor says
+- `--debug` - Enable debug logging
 - `--no-perspective` - Skip Perspective API scoring of posts
 - `--no-did` - Skip Dignity in Difference (DiD) scoring of posts
 
@@ -64,22 +69,14 @@ Configuration is done through environment variables and command line flags.
 **Required:**
 
 - `GE_ELASTICSEARCH_URL` - Elasticsearch cluster endpoint
-- `GE_ELASTICSEARCH_API_KEY` - Elasticsearch API key with permissions:
-
-  ```json
-  {
-    "indices": [
-      {
-        "names": ["posts", "posts_v1", "post_tombstones", "post_tombstones_v1"],
-        "privileges": ["create_doc", "create", "delete", "index", "write", "all"]
-      }
-    ]
-  }
-  ```
+- `GE_ELASTICSEARCH_API_KEY` - Elasticsearch API key that can write the indexes below (not needed with
+  `--dry-run`). `scripts/k8s_recreate_api_keys.sh` creates one
+- `GE_INFERENCE_BASE_URL`, `GE_INFERENCE_API_KEY` - see [Post-Tower Embeddings](#post-tower-embeddings) (not needed with `--dry-run`)
+- `GE_DID_API_KEY` - see [DiD Scoring](#did-scoring) (not needed with `--no-did` or `--dry-run`)
 
 **For Local Source (`--source local`):**
 
-- `GE_LOCAL_SQLITE_DB_PATH` - Directory containing `.db.zip` files to process
+- `GE_LOCAL_SQLITE_DB_PATH` - Directory containing `.db.zip` files to process. Each file is **deleted** once processed, with `--dry-run` too, so point it at a copy of the samples in `test_data/megastream`
 
 **For S3 Source (`--source s3`):**
 
@@ -93,27 +90,26 @@ Configuration is done through environment variables and command line flags.
 - `GE_SPOOL_INTERVAL_SEC` - Polling interval in seconds for spool mode (default: `60`)
 - `GE_MEGASTREAM_STATE_FILE` - Path to state file for cursor tracking (default: `.megastream_state.json`)
 
-**Post-Tower Embeddings (optional):**
+#### Post-Tower Embeddings
 
-When `GE_INFERENCE_BASE_URL` is set, the service calls the inference service's
+The service calls the inference service's
 post tower for each new non-reply post (inputs: the post's
 `all_MiniLM_L12_v2` content embedding and author DID) and stores the resulting
 128-dim post embedding on the posts index as `embeddings.ge_post_embedding`.
 Failures are fail-open: posts are still indexed without the field. Disabled in
 `--dry-run` mode.
 
-- `GE_INFERENCE_BASE_URL` - Inference service base URL (e.g. `https://inference-stage.greenearth.social`); unset disables post embeddings
-- `GE_INFERENCE_API_KEY` - Inference service API key (GSM secret `inference-api-key-{env}`)
+- `GE_INFERENCE_BASE_URL` - Inference service base URL (e.g. `https://inference-stage.greenearth.social`). Required except with `--dry-run`
+- `GE_INFERENCE_API_KEY` - Inference service API key (GSM secret `inference-api-key-{env}`). Required except with `--dry-run`
 - `GE_INFERENCE_TIMEOUT` - Per-request HTTP timeout (default: `10s`)
-- `GE_INFERENCE_CHUNK_SIZE` - Posts per inference request; must not exceed the server's `GE_INFERENCE_MAX_BATCH` (default: `1024`)
+- `GE_INFERENCE_CHUNK_SIZE` - Posts per inference request; must not exceed the server's `GE_INFERENCE_MAX_BATCH` (default: `64`)
 - `GE_INFERENCE_MAX_CONCURRENCY` - Concurrent inference requests (default: `8`)
 - `GE_INFERENCE_RETRY_MAX` - Retries beyond the first attempt for transient failures (default: `3`)
 
 > **Rollout ordering:** the `ge_post_embedding` dense_vector mapping must be
 > deployed to the posts index template (`index/deploy.sh <env> --ctypes schema`,
 > then wait for the next index rollover or PUT the mapping onto the current
-> write index) *before* deploying this service with `GE_INFERENCE_BASE_URL`
-> set. Otherwise Elasticsearch dynamically maps the field as `float`, which
+> write index) *before* deploying a version of this service that writes it. Otherwise Elasticsearch dynamically maps the field as `float`, which
 > cannot serve kNN queries and requires a reindex to fix.
 
 **Perspective Scoring (optional):**
@@ -349,7 +345,7 @@ costs every batch its full scoring budget in timeouts and retries.
 shuts down on 2026-12-31: from then on the gauge stays at `1` until
 `GE_PERSPECTIVE_API_KEY` is removed.
 
-**DiD Scoring:**
+#### DiD Scoring
 
 Each new non-reply post is also scored by
 [Dignity in Difference](https://models.dignityindifference.org/docs/), whose
@@ -441,11 +437,20 @@ a combined score.
 
 ## Elasticsearch Indexes
 
-The command indexes data to two indexes:
+The command writes through these aliases. See the
+[ingest README](../../README.md#elasticsearch-indexes) for how the indexes behind them
+are named and rotated.
 
-### Posts Index
+| Alias | Contents |
+|---|---|
+| `posts` | Posts that are not replies, with embeddings and scores |
+| `replies` | Replies, with `thread_root_post` and `thread_parent_post`, but no post-tower embedding or scores |
+| `post_tombstones`, `reply_tombstones` | Deleted posts and replies |
+| `inferences` | Each post's full Megastream inference JSON |
+| `hashtags` | Count of each hashtag per hour |
 
-Posts are indexed to the `posts` index with the following structure:
+A post looks like this. The full list of fields is `PostDoc` in
+`internal/common/elasticsearch_docs.go`:
 
 ```json
 {
@@ -453,20 +458,16 @@ Posts are indexed to the `posts` index with the following structure:
   "author_did": "did:plc:xxxxx",
   "content": "Post text content",
   "created_at": "2025-10-30T12:34:56.789Z",
-  "thread_root_post": "at://did:plc:yyyyy/app.bsky.feed.post/zzzzz",
-  "thread_parent_post": "at://did:plc:yyyyy/app.bsky.feed.post/zzzzz",
   "quote_post": "at://did:plc:yyyyy/app.bsky.feed.post/zzzzz",
   "embeddings": {
     "all_MiniLM_L12_v2": [0.123, 0.456, ...],
-    "all_MiniLM_L6_v2": [0.789, 0.012, ...]
+    "ge_post_embedding": [0.789, 0.012, ...]
   },
   "indexed_at": "2025-10-30T12:34:57.123Z"
 }
 ```
 
-### Post Tombstones Index
-
-Deleted posts are indexed to the `post_tombstones` index:
+And a tombstone:
 
 ```json
 {
@@ -481,15 +482,20 @@ Deleted posts are indexed to the `post_tombstones` index:
 
 ### Batch Processing
 
-Posts are batched and indexed in groups of 100 to optimize Elasticsearch performance.
+Posts are batched and indexed in groups of 512 to optimize Elasticsearch performance.
 
 ### Cursor-Based Resumption
 
 The service maintains a state file (`.megastream_state.json`) that tracks the last processed timestamp. On startup:
 
 - **With rewind enabled (default)**: Processes files from the last saved timestamp onward, preventing data loss during restarts
+- **With `--max-rewind`**: The same, but goes back at most that many minutes
+- **With `--startup-with-last-file`**: Processes the most recent file, then anything newer
 - **With `--no-rewind`**: Processes only files timestamped from "now" onward, skipping any intervening data
 - **No cursor saved**: Processes only files timestamped from "now" onward
+
+If several of these flags are set, only one counts: `--no-rewind` first, then `--max-rewind`,
+then `--startup-with-last-file`.
 
 Files are named in the format `mega_jetstream_YYYYMMDD_hhmmss.db.zip`, and the timestamp is extracted from the filename to determine which files to process.
 
@@ -497,8 +503,8 @@ Files are named in the format `mega_jetstream_YYYYMMDD_hhmmss.db.zip`, and the t
 
 When a delete operation is detected:
 
-1. A tombstone document is created in the `post_tombstones` index
-2. The original post is deleted from the `posts` index
+1. A tombstone document is created in `post_tombstones` and in `reply_tombstones`, because the event does not say whether it was a reply
+2. The original document is deleted from `posts` and `replies`
 
 ### Graceful Shutdown
 
@@ -510,13 +516,17 @@ The service responds to SIGINT and SIGTERM signals, completing the current batch
 
 ```bash
 # Set up environment
-export GE_LOCAL_SQLITE_DB_PATH="./test_data"
+cp -r test_data/megastream /tmp/megastream   # processed files are deleted
+export GE_LOCAL_SQLITE_DB_PATH=/tmp/megastream
 export GE_ELASTICSEARCH_URL="https://localhost:9200"
 export GE_ELASTICSEARCH_API_KEY="your-api-key"
+export GE_INFERENCE_BASE_URL="https://inference-stage.greenearth.social"
+export GE_INFERENCE_API_KEY="your-inference-api-key"
 export GE_LOGGING_ENABLED="true"
 
-# Run against local ES cluster
-./megastream_ingest --source local --mode once --skip-tls-verify
+# Run against local ES cluster. Without --startup-with-last-file and with no saved
+# cursor, files older than now are skipped.
+./megastream_ingest --source local --mode once --skip-tls-verify --no-did --startup-with-last-file
 ```
 
 ### S3 Source
@@ -562,8 +572,10 @@ go run ./cmd/megastream_ingest --source local --mode once
 go test ./internal/common -v
 
 # Integration test with sample data (dry-run)
-export GE_LOCAL_SQLITE_DB_PATH="./test_data"
-go run ./cmd/megastream_ingest --source local --mode once --dry-run
+cp -r test_data/megastream /tmp/megastream   # processed files are deleted
+export GE_LOCAL_SQLITE_DB_PATH=/tmp/megastream
+export GE_ELASTICSEARCH_URL="https://localhost:9200"
+go run ./cmd/megastream_ingest --source local --mode once --dry-run --skip-tls-verify --startup-with-last-file
 ```
 
 ## Data Source
@@ -614,7 +626,8 @@ about before adding a feature that assumes we'd have to go fetch it:
 - `inferences.text.<field-path>.*` - per-post classifier outputs keyed by which
   text was analyzed: `moderation`, `toxicity`, `marketing_check`, `topic`,
   `sentiment`, `emotion_sentiment`, `financial_sentiment`,
-  `language_detection`, `text_arbitrary`. Only the embeddings are ingested.
+  `language_detection`, `text_arbitrary`. Posts get only the embeddings and `topic`;
+  the whole blob goes to the `inferences` index, which is not searchable by its contents.
 
 `scripts/megastream_drop_analysis.py` reads these directly from the chunks and
 reports what share of ingested posts they would let us skip. Note that

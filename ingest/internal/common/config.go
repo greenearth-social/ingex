@@ -80,7 +80,7 @@ type Config struct {
 	LikeCountCacheSize     int           // GE_LIKE_COUNT_CACHE_SIZE, posts whose counts are remembered, default 200000
 
 	// Inference service configuration
-	InferenceBaseURL        string        // GE_INFERENCE_BASE_URL; empty disables post-tower embeddings
+	InferenceBaseURL        string        // GE_INFERENCE_BASE_URL; required by megastream unless --dry-run
 	InferenceAPIKey         string        // GE_INFERENCE_API_KEY
 	InferenceTimeout        time.Duration // GE_INFERENCE_TIMEOUT, per-request HTTP timeout
 	InferenceChunkSize      int           // GE_INFERENCE_CHUNK_SIZE, must be <= server GE_INFERENCE_MAX_BATCH
