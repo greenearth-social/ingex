@@ -156,13 +156,9 @@ func BulkUpdateHashtagCounts(ctx context.Context, client *elasticsearch.Client, 
 
 		validUpdateCount++
 
-		metaJSON, err := json.Marshal(meta)
-		if err != nil {
-			return fmt.Errorf("failed to marshal metadata: %w", err)
+		if err := writeBulkLine(&buf, meta, "metadata"); err != nil {
+			return err
 		}
-
-		buf.Write(metaJSON)
-		buf.WriteByte('\n')
 
 		// Use scripted upsert to increment count or create new document
 		updateDoc := map[string]interface{}{
@@ -181,13 +177,9 @@ func BulkUpdateHashtagCounts(ctx context.Context, client *elasticsearch.Client, 
 			"scripted_upsert": true,
 		}
 
-		updateJSON, err := json.Marshal(updateDoc)
-		if err != nil {
-			return fmt.Errorf("failed to marshal update document: %w", err)
+		if err := writeBulkLine(&buf, updateDoc, "update document"); err != nil {
+			return err
 		}
-
-		buf.Write(updateJSON)
-		buf.WriteByte('\n')
 	}
 
 	if validUpdateCount == 0 {
@@ -195,44 +187,14 @@ func BulkUpdateHashtagCounts(ctx context.Context, client *elasticsearch.Client, 
 		return fmt.Errorf("no valid updates in batch")
 	}
 
-	start := time.Now()
-	res, err := client.Bulk(
-		bytes.NewReader(buf.Bytes()),
-		client.Bulk.WithContext(ctx),
-	)
-	logger.Metric("es.update_hashtags.duration_ms", float64(time.Since(start).Milliseconds()))
+	type item struct {
+		Status int            `json:"status"`
+		Error  *bulkItemError `json:"error"`
+	}
+	bulkResponse, err := executeBulk[item](ctx, client, &buf, "es.update_hashtags", "bulk", logger)
 	if err != nil {
-		logger.Metric("es.update_hashtags.error_count", 1)
-		return fmt.Errorf("bulk request failed: %w", err)
+		return err
 	}
-	defer func() {
-		if err := res.Body.Close(); err != nil {
-			logger.Error("Failed to close response body: %v", err)
-		}
-	}()
-
-	if res.IsError() {
-		logger.Metric("es.update_hashtags.error_count", 1)
-		return fmt.Errorf("bulk request returned error: %s", res.String())
-	}
-
-	var bulkResponse struct {
-		Took   int  `json:"took"`
-		Errors bool `json:"errors"`
-		Items  []map[string]struct {
-			Status int `json:"status"`
-			Error  *struct {
-				Type   string `json:"type"`
-				Reason string `json:"reason"`
-			} `json:"error"`
-		} `json:"items"`
-	}
-
-	if err := json.NewDecoder(res.Body).Decode(&bulkResponse); err != nil {
-		return fmt.Errorf("failed to parse bulk response: %w", err)
-	}
-
-	logger.Metric("es.update_hashtags.took_ms", float64(bulkResponse.Took))
 
 	if bulkResponse.Errors {
 		itemsJSON, _ := json.Marshal(bulkResponse.Items)

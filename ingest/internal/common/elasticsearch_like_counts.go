@@ -191,13 +191,9 @@ func BulkUpdateLikeCountsWithResults(ctx context.Context, client *elasticsearch.
 			},
 		}
 
-		metaJSON, err := json.Marshal(meta)
-		if err != nil {
-			return nil, fmt.Errorf("failed to marshal update metadata: %w", err)
+		if err := writeBulkLine(&buf, meta, "update metadata"); err != nil {
+			return nil, err
 		}
-
-		buf.Write(metaJSON)
-		buf.WriteByte('\n')
 
 		// Update body with painless script
 		updateBody := map[string]interface{}{
@@ -213,13 +209,9 @@ func BulkUpdateLikeCountsWithResults(ctx context.Context, client *elasticsearch.
 			"_source": []string{"like_count"},
 		}
 
-		updateJSON, err := json.Marshal(updateBody)
-		if err != nil {
-			return nil, fmt.Errorf("failed to marshal update body: %w", err)
+		if err := writeBulkLine(&buf, updateBody, "update body"); err != nil {
+			return nil, err
 		}
-
-		buf.Write(updateJSON)
-		buf.WriteByte('\n')
 	}
 
 	if validUpdateCount == 0 {
@@ -231,50 +223,20 @@ func BulkUpdateLikeCountsWithResults(ctx context.Context, client *elasticsearch.
 		logger.Debug("Skipped %d post like-count updates while looking for routing info due to missing posts", skippedNoRouting)
 	}
 
-	start := time.Now()
-	res, err := client.Bulk(
-		bytes.NewReader(buf.Bytes()),
-		client.Bulk.WithContext(ctx),
-	)
-	logger.Metric("es.update_like_counts.duration_ms", float64(time.Since(start).Milliseconds()))
+	type item struct {
+		ID     string         `json:"_id"`
+		Status int            `json:"status"`
+		Error  *bulkItemError `json:"error"`
+		Get    *struct {
+			Source struct {
+				LikeCount *int `json:"like_count"`
+			} `json:"_source"`
+		} `json:"get"`
+	}
+	bulkResponse, err := executeBulk[item](ctx, client, &buf, "es.update_like_counts", "bulk update", logger)
 	if err != nil {
-		logger.Metric("es.update_like_counts.error_count", 1)
-		return nil, fmt.Errorf("bulk update request failed: %w", err)
+		return nil, err
 	}
-	defer func() {
-		if err := res.Body.Close(); err != nil {
-			logger.Error("Failed to close response body: %v", err)
-		}
-	}()
-
-	if res.IsError() {
-		logger.Metric("es.update_like_counts.error_count", 1)
-		return nil, fmt.Errorf("bulk update request returned error: %s", res.String())
-	}
-
-	var bulkResponse struct {
-		Took   int  `json:"took"`
-		Errors bool `json:"errors"`
-		Items  []map[string]struct {
-			ID     string `json:"_id"`
-			Status int    `json:"status"`
-			Error  *struct {
-				Type   string `json:"type"`
-				Reason string `json:"reason"`
-			} `json:"error"`
-			Get *struct {
-				Source struct {
-					LikeCount *int `json:"like_count"`
-				} `json:"_source"`
-			} `json:"get"`
-		} `json:"items"`
-	}
-
-	if err := json.NewDecoder(res.Body).Decode(&bulkResponse); err != nil {
-		return nil, fmt.Errorf("failed to parse bulk update response: %w", err)
-	}
-
-	logger.Metric("es.update_like_counts.took_ms", float64(bulkResponse.Took))
 
 	// Collect the post-update counts. Items without a `get` block are updates
 	// that did not apply (most often a 404 for a post we never ingested), and

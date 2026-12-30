@@ -16,6 +16,70 @@ type DeleteDoc struct {
 	AuthorDID string
 }
 
+// bulkResult is the response to a bulk request. T holds the per-item fields
+// the caller reads, and is what gets logged when items fail.
+type bulkResult[T any] struct {
+	Took   int            `json:"took"`
+	Errors bool           `json:"errors"`
+	Items  []map[string]T `json:"items"`
+}
+
+type bulkItemError struct {
+	Type   string `json:"type"`
+	Reason string `json:"reason"`
+}
+
+// bulkIndexItem is the result of one index operation.
+type bulkIndexItem struct {
+	Error *bulkItemError `json:"error"`
+}
+
+// writeBulkLine appends v to a bulk request body as one line of JSON. what names
+// v in the error.
+func writeBulkLine(buf *bytes.Buffer, v any, what string) error {
+	line, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Errorf("failed to marshal %s: %w", what, err)
+	}
+	buf.Write(line)
+	buf.WriteByte('\n')
+	return nil
+}
+
+// executeBulk sends a bulk request and decodes the response. metric prefixes the
+// metric names and label names the request in errors. It returns an error only when
+// the request as a whole failed: callers check Errors for items that did.
+func executeBulk[T any](ctx context.Context, client *elasticsearch.Client, buf *bytes.Buffer, metric, label string, logger *IngestLogger) (*bulkResult[T], error) {
+	start := time.Now()
+	res, err := client.Bulk(
+		bytes.NewReader(buf.Bytes()),
+		client.Bulk.WithContext(ctx),
+	)
+	logger.Metric(metric+".duration_ms", float64(time.Since(start).Milliseconds()))
+	if err != nil {
+		logger.Metric(metric+".error_count", 1)
+		return nil, fmt.Errorf("%s request failed: %w", label, err)
+	}
+	defer func() {
+		if err := res.Body.Close(); err != nil {
+			logger.Error("Failed to close response body: %v", err)
+		}
+	}()
+
+	if res.IsError() {
+		logger.Metric(metric+".error_count", 1)
+		return nil, fmt.Errorf("%s request returned error: %s", label, res.String())
+	}
+
+	var response bulkResult[T]
+	if err := json.NewDecoder(res.Body).Decode(&response); err != nil {
+		return nil, fmt.Errorf("failed to parse %s response: %w", label, err)
+	}
+
+	logger.Metric(metric+".took_ms", float64(response.Took))
+	return &response, nil
+}
+
 // BulkIndex indexes a batch of PostDoc or ReplyDoc documents to Elasticsearch.
 func BulkIndex[T ESDoc](ctx context.Context, client *elasticsearch.Client, index string, docs []T, dryRun bool, logger *IngestLogger) error {
 	if len(docs) == 0 {
@@ -46,21 +110,13 @@ func BulkIndex[T ESDoc](ctx context.Context, client *elasticsearch.Client, index
 
 		validDocCount++
 
-		metaJSON, err := json.Marshal(meta)
-		if err != nil {
-			return fmt.Errorf("failed to marshal metadata: %w", err)
+		if err := writeBulkLine(&buf, meta, "metadata"); err != nil {
+			return err
 		}
 
-		buf.Write(metaJSON)
-		buf.WriteByte('\n')
-
-		docJSON, err := json.Marshal(doc)
-		if err != nil {
-			return fmt.Errorf("failed to marshal document: %w", err)
+		if err := writeBulkLine(&buf, doc, "document"); err != nil {
+			return err
 		}
-
-		buf.Write(docJSON)
-		buf.WriteByte('\n')
 	}
 
 	if validDocCount == 0 {
@@ -68,43 +124,10 @@ func BulkIndex[T ESDoc](ctx context.Context, client *elasticsearch.Client, index
 		return fmt.Errorf("no valid documents in batch")
 	}
 
-	start := time.Now()
-	res, err := client.Bulk(
-		bytes.NewReader(buf.Bytes()),
-		client.Bulk.WithContext(ctx),
-	)
-	logger.Metric("es.bulk_index_posts.duration_ms", float64(time.Since(start).Milliseconds()))
+	bulkResponse, err := executeBulk[bulkIndexItem](ctx, client, &buf, "es.bulk_index_posts", "bulk", logger)
 	if err != nil {
-		logger.Metric("es.bulk_index_posts.error_count", 1)
-		return fmt.Errorf("bulk request failed: %w", err)
+		return err
 	}
-	defer func() {
-		if err := res.Body.Close(); err != nil {
-			logger.Error("Failed to close response body: %v", err)
-		}
-	}()
-
-	if res.IsError() {
-		logger.Metric("es.bulk_index_posts.error_count", 1)
-		return fmt.Errorf("bulk request returned error: %s", res.String())
-	}
-
-	var bulkResponse struct {
-		Took   int  `json:"took"`
-		Errors bool `json:"errors"`
-		Items  []map[string]struct {
-			Error *struct {
-				Type   string `json:"type"`
-				Reason string `json:"reason"`
-			} `json:"error"`
-		} `json:"items"`
-	}
-
-	if err := json.NewDecoder(res.Body).Decode(&bulkResponse); err != nil {
-		return fmt.Errorf("failed to parse bulk response: %w", err)
-	}
-
-	logger.Metric("es.bulk_index_posts.took_ms", float64(bulkResponse.Took))
 
 	if bulkResponse.Errors {
 		itemsJSON, _ := json.Marshal(bulkResponse.Items)
@@ -146,21 +169,13 @@ func BulkIndexPostTombstones(ctx context.Context, client *elasticsearch.Client, 
 
 		validDocCount++
 
-		metaJSON, err := json.Marshal(meta)
-		if err != nil {
-			return fmt.Errorf("failed to marshal metadata: %w", err)
+		if err := writeBulkLine(&buf, meta, "metadata"); err != nil {
+			return err
 		}
 
-		buf.Write(metaJSON)
-		buf.WriteByte('\n')
-
-		docJSON, err := json.Marshal(doc)
-		if err != nil {
-			return fmt.Errorf("failed to marshal tombstone document: %w", err)
+		if err := writeBulkLine(&buf, doc, "tombstone document"); err != nil {
+			return err
 		}
-
-		buf.Write(docJSON)
-		buf.WriteByte('\n')
 	}
 
 	if validDocCount == 0 {
@@ -168,43 +183,10 @@ func BulkIndexPostTombstones(ctx context.Context, client *elasticsearch.Client, 
 		return fmt.Errorf("no valid tombstones in batch")
 	}
 
-	start := time.Now()
-	res, err := client.Bulk(
-		bytes.NewReader(buf.Bytes()),
-		client.Bulk.WithContext(ctx),
-	)
-	logger.Metric("es.bulk_index_tombstones.duration_ms", float64(time.Since(start).Milliseconds()))
+	bulkResponse, err := executeBulk[bulkIndexItem](ctx, client, &buf, "es.bulk_index_tombstones", "bulk tombstone", logger)
 	if err != nil {
-		logger.Metric("es.bulk_index_tombstones.error_count", 1)
-		return fmt.Errorf("bulk tombstone request failed: %w", err)
+		return err
 	}
-	defer func() {
-		if err := res.Body.Close(); err != nil {
-			logger.Error("Failed to close response body: %v", err)
-		}
-	}()
-
-	if res.IsError() {
-		logger.Metric("es.bulk_index_tombstones.error_count", 1)
-		return fmt.Errorf("bulk tombstone request returned error: %s", res.String())
-	}
-
-	var bulkResponse struct {
-		Took   int  `json:"took"`
-		Errors bool `json:"errors"`
-		Items  []map[string]struct {
-			Error *struct {
-				Type   string `json:"type"`
-				Reason string `json:"reason"`
-			} `json:"error"`
-		} `json:"items"`
-	}
-
-	if err := json.NewDecoder(res.Body).Decode(&bulkResponse); err != nil {
-		return fmt.Errorf("failed to parse bulk tombstone response: %w", err)
-	}
-
-	logger.Metric("es.bulk_index_tombstones.took_ms", float64(bulkResponse.Took))
 
 	if bulkResponse.Errors {
 		itemsJSON, _ := json.Marshal(bulkResponse.Items)
@@ -246,13 +228,9 @@ func BulkDelete(ctx context.Context, client *elasticsearch.Client, index string,
 
 		validDocCount++
 
-		metaJSON, err := json.Marshal(meta)
-		if err != nil {
-			return fmt.Errorf("failed to marshal delete metadata: %w", err)
+		if err := writeBulkLine(&buf, meta, "delete metadata"); err != nil {
+			return err
 		}
-
-		buf.Write(metaJSON)
-		buf.WriteByte('\n')
 	}
 
 	if validDocCount == 0 {
@@ -260,44 +238,14 @@ func BulkDelete(ctx context.Context, client *elasticsearch.Client, index string,
 		return fmt.Errorf("no valid document IDs in batch")
 	}
 
-	start := time.Now()
-	res, err := client.Bulk(
-		bytes.NewReader(buf.Bytes()),
-		client.Bulk.WithContext(ctx),
-	)
-	logger.Metric("es.bulk_delete.duration_ms", float64(time.Since(start).Milliseconds()))
+	type item struct {
+		Error  *bulkItemError `json:"error"`
+		Status int            `json:"status"`
+	}
+	bulkResponse, err := executeBulk[item](ctx, client, &buf, "es.bulk_delete", "bulk delete", logger)
 	if err != nil {
-		logger.Metric("es.bulk_delete.error_count", 1)
-		return fmt.Errorf("bulk delete request failed: %w", err)
+		return err
 	}
-	defer func() {
-		if err := res.Body.Close(); err != nil {
-			logger.Error("Failed to close response body: %v", err)
-		}
-	}()
-
-	if res.IsError() {
-		logger.Metric("es.bulk_delete.error_count", 1)
-		return fmt.Errorf("bulk delete request returned error: %s", res.String())
-	}
-
-	var bulkResponse struct {
-		Took   int  `json:"took"`
-		Errors bool `json:"errors"`
-		Items  []map[string]struct {
-			Error *struct {
-				Type   string `json:"type"`
-				Reason string `json:"reason"`
-			} `json:"error"`
-			Status int `json:"status"`
-		} `json:"items"`
-	}
-
-	if err := json.NewDecoder(res.Body).Decode(&bulkResponse); err != nil {
-		return fmt.Errorf("failed to parse bulk delete response: %w", err)
-	}
-
-	logger.Metric("es.bulk_delete.took_ms", float64(bulkResponse.Took))
 
 	if bulkResponse.Errors {
 		hasRealErrors := false
@@ -351,21 +299,13 @@ func BulkIndexLikes(ctx context.Context, client *elasticsearch.Client, index str
 
 		validDocCount++
 
-		metaJSON, err := json.Marshal(meta)
-		if err != nil {
-			return fmt.Errorf("failed to marshal metadata: %w", err)
+		if err := writeBulkLine(&buf, meta, "metadata"); err != nil {
+			return err
 		}
 
-		buf.Write(metaJSON)
-		buf.WriteByte('\n')
-
-		docJSON, err := json.Marshal(doc)
-		if err != nil {
-			return fmt.Errorf("failed to marshal like document: %w", err)
+		if err := writeBulkLine(&buf, doc, "like document"); err != nil {
+			return err
 		}
-
-		buf.Write(docJSON)
-		buf.WriteByte('\n')
 	}
 
 	if validDocCount == 0 {
@@ -373,43 +313,10 @@ func BulkIndexLikes(ctx context.Context, client *elasticsearch.Client, index str
 		return fmt.Errorf("no valid likes in batch")
 	}
 
-	start := time.Now()
-	res, err := client.Bulk(
-		bytes.NewReader(buf.Bytes()),
-		client.Bulk.WithContext(ctx),
-	)
-	logger.Metric("es.bulk_index_likes.duration_ms", float64(time.Since(start).Milliseconds()))
+	bulkResponse, err := executeBulk[bulkIndexItem](ctx, client, &buf, "es.bulk_index_likes", "bulk like", logger)
 	if err != nil {
-		logger.Metric("es.bulk_index_likes.error_count", 1)
-		return fmt.Errorf("bulk like request failed: %w", err)
+		return err
 	}
-	defer func() {
-		if err := res.Body.Close(); err != nil {
-			logger.Error("Failed to close response body: %v", err)
-		}
-	}()
-
-	if res.IsError() {
-		logger.Metric("es.bulk_index_likes.error_count", 1)
-		return fmt.Errorf("bulk like request returned error: %s", res.String())
-	}
-
-	var bulkResponse struct {
-		Took   int  `json:"took"`
-		Errors bool `json:"errors"`
-		Items  []map[string]struct {
-			Error *struct {
-				Type   string `json:"type"`
-				Reason string `json:"reason"`
-			} `json:"error"`
-		} `json:"items"`
-	}
-
-	if err := json.NewDecoder(res.Body).Decode(&bulkResponse); err != nil {
-		return fmt.Errorf("failed to parse bulk like response: %w", err)
-	}
-
-	logger.Metric("es.bulk_index_likes.took_ms", float64(bulkResponse.Took))
 
 	if bulkResponse.Errors {
 		itemsJSON, _ := json.Marshal(bulkResponse.Items)
@@ -456,21 +363,13 @@ func BulkIndexLikeTombstones(ctx context.Context, client *elasticsearch.Client, 
 
 		validDocCount++
 
-		metaJSON, err := json.Marshal(meta)
-		if err != nil {
-			return fmt.Errorf("failed to marshal metadata: %w", err)
+		if err := writeBulkLine(&buf, meta, "metadata"); err != nil {
+			return err
 		}
 
-		buf.Write(metaJSON)
-		buf.WriteByte('\n')
-
-		docJSON, err := json.Marshal(doc)
-		if err != nil {
-			return fmt.Errorf("failed to marshal like tombstone document: %w", err)
+		if err := writeBulkLine(&buf, doc, "like tombstone document"); err != nil {
+			return err
 		}
-
-		buf.Write(docJSON)
-		buf.WriteByte('\n')
 	}
 
 	if validDocCount == 0 {
@@ -478,43 +377,10 @@ func BulkIndexLikeTombstones(ctx context.Context, client *elasticsearch.Client, 
 		return fmt.Errorf("no valid like tombstones in batch")
 	}
 
-	start := time.Now()
-	res, err := client.Bulk(
-		bytes.NewReader(buf.Bytes()),
-		client.Bulk.WithContext(ctx),
-	)
-	logger.Metric("es.bulk_index_like_tombstones.duration_ms", float64(time.Since(start).Milliseconds()))
+	bulkResponse, err := executeBulk[bulkIndexItem](ctx, client, &buf, "es.bulk_index_like_tombstones", "bulk like tombstone", logger)
 	if err != nil {
-		logger.Metric("es.bulk_index_like_tombstones.error_count", 1)
-		return fmt.Errorf("bulk like tombstone request failed: %w", err)
+		return err
 	}
-	defer func() {
-		if err := res.Body.Close(); err != nil {
-			logger.Error("Failed to close response body: %v", err)
-		}
-	}()
-
-	if res.IsError() {
-		logger.Metric("es.bulk_index_like_tombstones.error_count", 1)
-		return fmt.Errorf("bulk like tombstone request returned error: %s", res.String())
-	}
-
-	var bulkResponse struct {
-		Took   int  `json:"took"`
-		Errors bool `json:"errors"`
-		Items  []map[string]struct {
-			Error *struct {
-				Type   string `json:"type"`
-				Reason string `json:"reason"`
-			} `json:"error"`
-		} `json:"items"`
-	}
-
-	if err := json.NewDecoder(res.Body).Decode(&bulkResponse); err != nil {
-		return fmt.Errorf("failed to parse bulk like tombstone response: %w", err)
-	}
-
-	logger.Metric("es.bulk_index_like_tombstones.took_ms", float64(bulkResponse.Took))
 
 	if bulkResponse.Errors {
 		itemsJSON, _ := json.Marshal(bulkResponse.Items)
@@ -555,21 +421,13 @@ func BulkIndexInferences(ctx context.Context, client *elasticsearch.Client, inde
 
 		validDocCount++
 
-		metaJSON, err := json.Marshal(meta)
-		if err != nil {
-			return fmt.Errorf("failed to marshal metadata: %w", err)
+		if err := writeBulkLine(&buf, meta, "metadata"); err != nil {
+			return err
 		}
 
-		buf.Write(metaJSON)
-		buf.WriteByte('\n')
-
-		docJSON, err := json.Marshal(doc)
-		if err != nil {
-			return fmt.Errorf("failed to marshal inference document: %w", err)
+		if err := writeBulkLine(&buf, doc, "inference document"); err != nil {
+			return err
 		}
-
-		buf.Write(docJSON)
-		buf.WriteByte('\n')
 	}
 
 	if validDocCount == 0 {
@@ -577,43 +435,10 @@ func BulkIndexInferences(ctx context.Context, client *elasticsearch.Client, inde
 		return fmt.Errorf("no valid inference docs in batch")
 	}
 
-	start := time.Now()
-	res, err := client.Bulk(
-		bytes.NewReader(buf.Bytes()),
-		client.Bulk.WithContext(ctx),
-	)
-	logger.Metric("es.bulk_index_inferences.duration_ms", float64(time.Since(start).Milliseconds()))
+	bulkResponse, err := executeBulk[bulkIndexItem](ctx, client, &buf, "es.bulk_index_inferences", "bulk inference", logger)
 	if err != nil {
-		logger.Metric("es.bulk_index_inferences.error_count", 1)
-		return fmt.Errorf("bulk inference request failed: %w", err)
+		return err
 	}
-	defer func() {
-		if err := res.Body.Close(); err != nil {
-			logger.Error("Failed to close response body: %v", err)
-		}
-	}()
-
-	if res.IsError() {
-		logger.Metric("es.bulk_index_inferences.error_count", 1)
-		return fmt.Errorf("bulk inference request returned error: %s", res.String())
-	}
-
-	var bulkResponse struct {
-		Took   int  `json:"took"`
-		Errors bool `json:"errors"`
-		Items  []map[string]struct {
-			Error *struct {
-				Type   string `json:"type"`
-				Reason string `json:"reason"`
-			} `json:"error"`
-		} `json:"items"`
-	}
-
-	if err := json.NewDecoder(res.Body).Decode(&bulkResponse); err != nil {
-		return fmt.Errorf("failed to parse bulk inference response: %w", err)
-	}
-
-	logger.Metric("es.bulk_index_inferences.took_ms", float64(bulkResponse.Took))
 
 	if bulkResponse.Errors {
 		itemsJSON, _ := json.Marshal(bulkResponse.Items)
